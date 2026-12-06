@@ -59,7 +59,6 @@ pub(crate) struct Target {
     pub(crate) key_path: String,
     pub(crate) password: Option<String>,
     pub(crate) passphrase: Option<String>,
-    pub(crate) docker_network: String,
 }
 
 fn next_run_id() -> String {
@@ -100,7 +99,7 @@ pub(crate) fn load_target(
     connection
         .query_row(
             "SELECT d.remote_path, s.kind, s.host, s.port, s.username, s.key_path,
-                    s.password, s.passphrase, s.docker_network
+                    s.password, s.passphrase
              FROM deployments d
              JOIN servers s ON s.id = d.server_id
              WHERE d.id = ?1",
@@ -117,7 +116,6 @@ pub(crate) fn load_target(
                     key_path: row.get(5)?,
                     password: (!password.is_empty()).then_some(password),
                     passphrase: (!passphrase.is_empty()).then_some(passphrase),
-                    docker_network: row.get(8)?,
                 })
             },
         )
@@ -816,7 +814,6 @@ mod tests {
             key_path: String::new(),
             password: None,
             passphrase: None,
-            docker_network: "phalcon-shared".to_string(),
         };
         let command = build_command(&target, "docker", &["compose".to_string()]).expect("command");
         assert_eq!(command.get_program(), "docker");
@@ -837,7 +834,6 @@ mod tests {
             key_path: String::new(),
             password: None,
             passphrase: None,
-            docker_network: "phalcon-shared".to_string(),
         };
         assert!(target_path_exists(&target, "Cargo.toml").expect("existing path"));
         assert!(!target_path_exists(&target, "missing-path-for-test").expect("missing path"));
@@ -854,7 +850,6 @@ mod tests {
             key_path: "C:/keys/id_ed25519".to_string(),
             password: None,
             passphrase: None,
-            docker_network: "phalcon-shared".to_string(),
         };
         let command = build_command(&target, "docker", &["compose".to_string()]).expect("command");
         let args: Vec<_> = command
@@ -918,7 +913,6 @@ mod tests {
             key_path: String::new(),
             password: Some("s3cret".to_string()),
             passphrase: None,
-            docker_network: "phalcon-shared".to_string(),
         };
         let command = build_command(&target, "docker", &["compose".to_string()]).expect("command");
         let args: Vec<_> = command
@@ -997,7 +991,6 @@ mod tests {
             key_path: String::new(),
             password: None,
             passphrase: None,
-            docker_network: "phalcon-shared".to_string(),
         };
         let containers = collect_containers(&target).expect("collect containers");
         assert!(!containers.is_empty(), "expected at least one container");

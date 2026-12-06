@@ -17,6 +17,8 @@ import {
   readApplicationLog,
   pruneApplicationLogs,
   collectDiagnostics,
+  detectEnvironment,
+  loadEnvironment,
   diagnosticCliInfo,
   installDiagnosticCli,
   writeExportFile,
@@ -26,6 +28,7 @@ import {
   saveTemplate,
   type DeployStep,
   type BackupEntry,
+  type EnvironmentReport,
   type PreviewFile,
   type RunRecord,
   type SyncItem,
@@ -439,6 +442,45 @@ export function DeployPanel({
   const [configError, setConfigError] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [plan, setPlan] = useState<DeployStep[]>([]);
+  const [environment, setEnvironment] = useState<EnvironmentReport | null>(null);
+  const [environmentLoading, setEnvironmentLoading] = useState(false);
+  const [environmentError, setEnvironmentError] = useState<string | null>(null);
+  const environmentRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!canUseTauri()) return;
+    let cancelled = false;
+    void loadEnvironment(project.id)
+      .then((value) => {
+        if (!cancelled) setEnvironment(value);
+      })
+      .catch(() => {
+        // 没有缓存或缓存过期都不影响页面，重新检测即可。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id]);
+
+  const runEnvironmentCheck = () => {
+    if (!canUseTauri()) return;
+    setEnvironmentLoading(true);
+    setEnvironmentError(null);
+    void detectEnvironment(project.id)
+      .then((value) => {
+        setEnvironment(value);
+        // 结果卡片在页面下方，检测完滚过去，避免以为没反应。
+        environmentRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      })
+      .catch((error: unknown) => {
+        setEnvironmentError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => setEnvironmentLoading(false));
+  };
+
+  const blockingWarnings = environment
+    ? environment.warnings.filter((item) => item.level === "error")
+    : [];
 
   useEffect(() => {
     if (!canUseTauri()) return;
@@ -552,9 +594,28 @@ export function DeployPanel({
             </button>
             <button
               type="button"
+              className="button secondary"
+              title="在目标服务器上一次性探测系统版本、git、docker、compose、磁盘与目录权限"
+              disabled={environmentLoading}
+              onClick={runEnvironmentCheck}
+            >
+              <Icon name="server" size={14} />
+              {environmentLoading ? "检测中…" : "环境检测"}
+            </button>
+            <button
+              type="button"
               className="button primary"
               title="执行同步全部 → 生成并上传配置 → compose up → Nginx reload → 健康检查；失败会恢复部署前配置"
               onClick={() => {
+                if (blockingWarnings.length > 0) {
+                  const detail = blockingWarnings
+                    .map((item) => `· ${item.message}`)
+                    .join("\n");
+                  const confirmed = window.confirm(
+                    `环境检测发现 ${blockingWarnings.length} 个阻塞问题：\n${detail}\n\n仍然尝试部署？`,
+                  );
+                  if (!confirmed) return;
+                }
                 onStartDeploy(restart);
               }}
             >
@@ -707,6 +768,132 @@ export function DeployPanel({
           </div>
         </aside>
       </div>
+
+      <section className="card" ref={environmentRef}>
+        <div className="card-heading">
+          <div>
+            <span className="section-kicker">Environment</span>
+            <h3>服务器环境</h3>
+          </div>
+          <div className="form-actions">
+            {environment && (
+              <span className="tag">
+                {new Date(environment.checkedAt).toLocaleString("zh-CN", {
+                  hour12: false,
+                })}
+              </span>
+            )}
+            <button
+              type="button"
+              className="button secondary"
+              disabled={environmentLoading}
+              onClick={runEnvironmentCheck}
+            >
+              <Icon name="refresh" size={14} />
+              {environmentLoading ? "检测中…" : environment ? "重新检测" : "环境检测"}
+            </button>
+          </div>
+        </div>
+        <p className="muted-caption env-caption">
+          只读探测：系统版本、登录账号、git / docker / docker compose
+          版本、磁盘与目录权限。检测结果保存在本地，同时用于部署前的提示。
+        </p>
+
+        {environmentError && (
+          <div className="container-error">
+            <Icon name="alert" size={13} />
+            <span>{environmentError}</span>
+          </div>
+        )}
+
+        {environment ? (
+          <>
+            <div className="info-grid">
+              <div className="info-cell">
+                <span>操作系统</span>
+                <strong title={environment.kernel}>
+                  {environment.osName || environment.osId || "未知"}
+                  {environment.arch ? ` · ${environment.arch}` : ""}
+                </strong>
+              </div>
+              <div className="info-cell">
+                <span>登录账号</span>
+                <strong>
+                  {environment.user || "未知"}
+                  {environment.isRoot
+                    ? " · root"
+                    : environment.hasSudo
+                      ? " · 有 sudo"
+                      : " · 无 sudo"}
+                </strong>
+              </div>
+              <div className="info-cell">
+                <span>Git</span>
+                <strong>
+                  {environment.gitVersion ?? "未安装"}
+                  {environment.gitVersion
+                    ? environment.gitDashC
+                      ? ""
+                      : " · 旧版（已用兼容写法）"
+                    : ""}
+                </strong>
+              </div>
+              <div className="info-cell">
+                <span>Docker</span>
+                <strong>
+                  {environment.dockerVersion ?? "未安装"}
+                  {environment.dockerVersion
+                    ? environment.dockerDaemon
+                      ? " · 守护进程正常"
+                      : " · 守护进程未运行"
+                    : ""}
+                </strong>
+              </div>
+              <div className="info-cell">
+                <span>Compose</span>
+                <strong>
+                  {environment.compose === "none"
+                    ? "不可用"
+                    : `${environment.composeCommand ?? "docker compose"} ${environment.compose === "v1" ? (environment.composeV1 ?? "") : (environment.composeV2 ?? "")}`}
+                </strong>
+              </div>
+              <div className="info-cell">
+                <span>资源</span>
+                <strong>
+                  {environment.memoryTotalMb
+                    ? `${Math.round(environment.memoryTotalMb / 102.4) / 10} GB 内存`
+                    : "内存未知"}
+                  {environment.diskFreeMb
+                    ? ` · ${Math.round(environment.diskFreeMb / 1024)} GB 可用`
+                    : ""}
+                </strong>
+              </div>
+            </div>
+
+            {environment.warnings.length > 0 && (
+              <ul className="env-warnings">
+                {environment.warnings.map((warning) => (
+                  <li className={`env-warning ${warning.level}`} key={warning.code}>
+                    <Icon name={warning.level === "info" ? "check" : "alert"} size={12} />
+                    <span>{warning.message}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <details className="env-transcript">
+              <summary>查看原始检测输出</summary>
+              <pre>{environment.transcript}</pre>
+            </details>
+          </>
+        ) : (
+          <p className="empty-inline">
+            {canUseTauri()
+              ? "还没有检测过这台服务器：点击「环境检测」检查系统、git、docker 与目录权限。"
+              : "UI 预览模式不会连接服务器。"}
+          </p>
+        )}
+      </section>
     </div>
   );
 }
@@ -715,6 +902,7 @@ interface ContainersPanelProps extends PanelCommonProps {
   onExecuteCommand: (command: string) => void;
   onConnectionError: () => void;
   onRecreateService: (service: string) => Promise<void>;
+  onEnsureServices: () => Promise<void>;
   refreshVersion: number;
 }
 
@@ -724,11 +912,13 @@ export function ContainersPanel({
   onExecuteCommand,
   onConnectionError,
   onRecreateService,
+  onEnsureServices,
   refreshVersion,
 }: ContainersPanelProps) {
   const [containers, setContainers] = useState<Container[]>(project.containers);
   const [refreshing, setRefreshing] = useState(false);
   const [recreating, setRecreating] = useState<string | null>(null);
+  const [ensuring, setEnsuring] = useState(false);
   const [containerError, setContainerError] = useState<string | null>(null);
   const running = containers.filter((container) => container.status === "running").length;
   const allMenuOpen = new URLSearchParams(window.location.search).get("all") === "open";
@@ -785,12 +975,27 @@ export function ContainersPanel({
               {running}/{containers.length || 0} running
             </span>
             <details className="all-actions" open={allMenuOpen || undefined}>
-              <summary className="button secondary small" title="全部启动 / 重启 / 停止">
+              <summary className="button secondary small" title="补齐未运行服务 / 全部启动 / 重启 / 停止">
                 <Icon name="sliders" size={13} />
                 全部操作
                 <Icon name="chevron-down" size={12} />
               </summary>
               <div className="all-menu">
+                <button
+                  type="button"
+                  title="对照 docker-compose.yaml 声明的服务，把缺失或已停止的容器重新创建（docker compose up -d <服务>）"
+                  disabled={ensuring}
+                  onClick={(event) => {
+                    event.currentTarget.closest("details")?.removeAttribute("open");
+                    setEnsuring(true);
+                    void onEnsureServices()
+                      .then(() => refreshContainers())
+                      .finally(() => setEnsuring(false));
+                  }}
+                >
+                  <Icon name="zap" size={13} />
+                  {ensuring ? "补齐中…" : "补齐未运行服务"}
+                </button>
                 <button
                   type="button"
                   onClick={(event) => {

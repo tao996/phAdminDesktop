@@ -9,6 +9,7 @@ mod deploy_context;
 mod diagnostic_tools;
 mod diagnostics;
 mod env_vars;
+mod environment;
 mod host_nginx;
 mod models;
 mod project_create;
@@ -16,6 +17,7 @@ mod project_ops;
 mod render;
 mod runner;
 mod secrets;
+mod services;
 mod templates;
 
 use std::collections::{HashMap, HashSet};
@@ -95,6 +97,7 @@ pub fn run() {
             commands::set_local_repo_path,
             commands::set_deployment_status,
             commands::recreate_service,
+            services::ensure_services,
             commands::upload_project_file,
             commands::read_remote_project_file,
             commands::list_application_logs,
@@ -140,6 +143,8 @@ pub fn run() {
             host_nginx::reload_host_nginx,
             host_nginx::read_nginx_log,
             host_nginx::check_server,
+            environment::detect_environment,
+            environment::load_environment,
             host_nginx::enable_ssl,
             project_ops::reset_project,
             project_ops::generate_git_deploy_key,

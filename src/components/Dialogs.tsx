@@ -288,15 +288,6 @@ export function ServerModal({
                 </label>
               </>
             )}
-            <label className="field">
-              <span>共享网络名（docker.network）</span>
-              <input
-                className="input mono"
-                value={dockerNetwork}
-                onChange={(event) => setDockerNetwork(event.target.value)}
-                placeholder="phalcon-shared"
-              />
-            </label>
           </div>
 
           {loading && <div className="muted-caption">正在读取服务器配置…</div>}

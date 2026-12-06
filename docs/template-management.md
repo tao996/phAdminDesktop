@@ -47,6 +47,8 @@
    - `src-tauri/templates/docker-compose.yaml`
    - `src-tauri/templates/config.php.template`
    - 通过 `include_str!` 加载，改模板必须重新编译。
+   - 注意：`templates` 表里的 override 优先于内置模板；改内置模板后，已保存过 override 的路径需要
+     在「模板管理」里「重置」或手动合并，否则看不到新内容。
 2. `docker/mysql/my.cnf`、`docker/nginx/default.conf`、`docker/php/php.ini` **目前不是模板渲染**：
    - `prepare_runtime_assets` 只是从项目仓库里的 `my.example.cnf` / `default.example.conf` / `php.prod.ini` 复制一份到目标文件；
    - 要支持这三项模板，需要新增渲染 + 上传逻辑。
@@ -57,8 +59,12 @@
    - `nginx/default.conf`、`mysql/my.cnf`：无占位符
    - `docker-compose.yaml`：使用 `${VAR}`，这是 **Docker Compose 自身的插值**，不是应用渲染
 4. 旧渲染器 `TemplateRenderer` 只做 `str_replace('{{KEY}}', value)`，没有未知变量校验、没有预览、没有版本。
-5. 当前 `.env` / `docker-compose.yaml` 已经和旧模板分叉（新增 `DOCKER_NETWORK`、共享外部网络），**不能直接用旧文件覆盖当前默认模板**。
-6. 项目/部署创建流程尚未实现；模板预览暂时只能使用默认变量或已有 deployment。
+5. 当前 `.env` / `docker-compose.yaml` 已经和旧模板分叉：
+   - `.env` 使用 `DOCKER_NETWORK={{APP_NAME}}-net`（每个项目独占 `<项目名>-net`），不再有服务器级共享网络；
+   - `docker-compose.yaml` 用 `${DOCKER_NETWORK:?...}` 引用该外部网络，缺变量时直接报错，避免静默回退到共享网络；
+   - **不能直接用旧文件覆盖当前默认模板**（旧模板仍是共享网络设计，会导致多项目服务名 alias 抢解析）。
+6. `.env` 模板带完整注释：说明「同步文件/开始部署会覆盖本文件」、每项含义、密码改动对已初始化数据卷无效、镜像建议用阿里云等。
+7. 项目/部署创建流程尚未实现；模板预览暂时只能使用默认变量或已有 deployment。
 
 ---
 

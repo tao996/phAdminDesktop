@@ -88,11 +88,17 @@ CREATE TABLE servers (
 > 注意：SSH 密码/口令按用户要求直接存 SQLite 明文（不再写 OS 凭据管理器）。
 > 数据库文件与备份需要按敏感文件管理。环境变量（`env_vars`）的密文仍走 keychain。
 
-`docker_network` 用于 compose 的共享外部网络：
+`docker_network` 是旧版共享外部网络设置，**已不再参与 compose 渲染**（保留字段兼容旧数据）：
 
-- 渲染 `.env` 时写入 `DOCKER_NETWORK`；
+- 现在每个项目独占一个网络，名字由项目名生成（`<project>-net`，见 `deploy_context::project_network`）；
+- 渲染 `.env` 时写入 `DOCKER_NETWORK=<project>-net`；
 - `docker-compose.yaml` 以 `external: true` 引用该网络；
-- 部署前若网络不存在，会自动执行 `docker network create <name>`。
+- 部署前若网络不存在，会自动执行 `docker network create <project>-net`。
+
+> 为什么必须隔离：compose 会把服务名（`mysql` / `redis` / `php` / `nginx`）注册成网络 alias。
+> 两个项目共用一个网络时，同名 alias 会同时指向两个项目的容器，DNS 随机命中——
+> 真实事故：boyu 的 php 解析到 yihe 的 mysql（`Access denied` / 500），
+> boyu 的 nginx 可能转发到 yihe 的 php。
 
 ### 3.2 `projects`
 

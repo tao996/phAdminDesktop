@@ -72,6 +72,7 @@ import {
   updateProject,
   setDeploymentStatus,
   recreateService,
+  ensureServices,
   openAppDataDir,
   type ProjectCreateInput,
   type ServerInput,
@@ -105,6 +106,38 @@ const sectionIds: WorkspaceSection[] = [
   "logs",
 ];
 
+/// 记住上次打开的项目标签（含「全部关闭」这个状态），否则重启后又会打开默认项目。
+const PROJECT_TABS_KEY = "phadmin.project-tabs";
+
+interface StoredProjectTabs {
+  open: string[];
+  active: string;
+}
+
+function readStoredProjectTabs(): StoredProjectTabs | null {
+  try {
+    const raw = window.localStorage.getItem(PROJECT_TABS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredProjectTabs> | null;
+    if (!parsed || !Array.isArray(parsed.open)) return null;
+    return {
+      open: parsed.open.filter((value): value is string => typeof value === "string"),
+      active: typeof parsed.active === "string" ? parsed.active : "",
+    };
+  } catch {
+    // 存储不可用（隐私模式/权限）时当作没有记忆，退回默认行为。
+    return null;
+  }
+}
+
+function writeStoredProjectTabs(value: StoredProjectTabs) {
+  try {
+    window.localStorage.setItem(PROJECT_TABS_KEY, JSON.stringify(value));
+  } catch {
+    // 写不进去只影响“记住上次标签”，不影响使用。
+  }
+}
+
 function readBootState() {
   const params = new URLSearchParams(window.location.search);
   const requestedServer = params.get("server");
@@ -119,10 +152,25 @@ function readBootState() {
   const section = sectionIds.includes(requestedSection as WorkspaceSection)
     ? (requestedSection as WorkspaceSection)
     : "overview";
-  const openIds = requestedProject && project
-    ? [project.id]
-    : serverProjects.slice(0, 2).map((item) => item.id);
-  return { serverId, project, section, openIds, dialog: params.get("dialog") };
+  const stored = readStoredProjectTabs();
+  const openIds =
+    stored?.open ??
+    (requestedProject && project
+      ? [project.id]
+      : serverProjects.slice(0, 2).map((item) => item.id));
+  const activeId =
+    stored && (stored.active === "" || openIds.includes(stored.active))
+      ? stored.active
+      : (openIds[0] ?? "");
+  return {
+    serverId,
+    project,
+    activeId,
+    section,
+    openIds,
+    dialog: params.get("dialog"),
+    storedTabs: stored,
+  };
 }
 
 const boot = readBootState();
@@ -134,7 +182,7 @@ function App() {
     canUseTauri() ? [] : seedProjects,
   );
   const [openIds, setOpenIds] = useState<string[]>(boot.openIds);
-  const [activeId, setActiveId] = useState(boot.project?.id ?? "");
+  const [activeId, setActiveId] = useState(boot.activeId);
   const [section, setSection] = useState<WorkspaceSection>(boot.section);
   const [search, setSearch] = useState("");
   const [terminals, setTerminals] = useState<Record<string, TerminalLine[]>>(initialTerminalLines);
@@ -149,6 +197,7 @@ function App() {
   const [showRuns, setShowRuns] = useState(false);
   const [runsVersion, setRunsVersion] = useState(0);
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
 
   const activeProject = projectList.find((project) => project.id === activeId) ?? null;
   const server =
@@ -197,19 +246,23 @@ function App() {
     const preferredProjects = nextProjects.filter(
       (project) => project.serverId === preferredServer.id,
     );
-    const preferredProject =
-      preferredProjects.find((project) => project.id === activeId) ?? preferredProjects[0];
+
+    // 用户主动关掉的标签要保持关闭：只有首次运行（没有任何记忆）或记忆里的项目
+    // 都已不存在时，才补默认标签；空数组也是有效状态。
+    const stillOpen = openIds.filter((id) =>
+      nextProjects.some((project) => project.id === id),
+    );
+    const nextOpen =
+      initial && stillOpen.length === 0 && boot.storedTabs?.open.length !== 0
+        ? preferredProjects.slice(0, 2).map((project) => project.id)
+        : stillOpen;
 
     setServerId(preferredServer.id);
-    setOpenIds((current) => {
-      const stillOpen = current.filter((id) =>
-        nextProjects.some((project) => project.id === id),
-      );
-      return stillOpen.length > 0
-        ? stillOpen
-        : preferredProjects.slice(0, 2).map((project) => project.id);
-    });
-    setActiveId(preferredProject?.id ?? "");
+    setOpenIds(nextOpen);
+    setActiveId((current) =>
+      nextOpen.includes(current) ? current : (nextOpen[0] ?? ""),
+    );
+    setWorkspaceReady(true);
   };
 
   const setProjectStatus = (projectId: string, status: ProjectStatus) => {
@@ -226,6 +279,12 @@ function App() {
     document.addEventListener("contextmenu", block);
     return () => document.removeEventListener("contextmenu", block);
   }, []);
+
+  // 工作区加载完成后再记忆，避免把启动时的 mock/种子项目 id 写进去。
+  useEffect(() => {
+    if (!workspaceReady) return;
+    writeStoredProjectTabs({ open: openIds, active: activeId });
+  }, [workspaceReady, openIds, activeId]);
 
   useEffect(() => {
     if (!toast) return;
@@ -1006,6 +1065,34 @@ function App() {
     }
   };
 
+  const handleEnsureServices = async (): Promise<void> => {
+    if (!activeProject) return;
+    const projectId = activeProject.id;
+    appendLine(projectId, "command", "$ docker compose config --services / ps --services");
+    appendLine(projectId, "info", "对照 docker-compose.yaml 检查未运行的服务…");
+    try {
+      const output = await ensureServices(projectId);
+      output
+        .split(/\r?\n/)
+        .filter((line) => line.trim() !== "")
+        .forEach((line) => appendLine(projectId, "info", line));
+      const started = output.includes("已补齐:");
+      appendLine(
+        projectId,
+        "success",
+        started ? "未运行服务已补齐" : "所有服务都在运行",
+      );
+      setRunsVersion((value) => value + 1);
+      setToast({
+        id: Date.now(),
+        message: started ? "未运行服务已补齐" : "所有服务都在运行",
+      });
+    } catch (error) {
+      appendLine(projectId, "error", `补齐服务失败：${String(error)}`);
+      setToast({ id: Date.now(), message: "补齐服务失败，详见终端" });
+    }
+  };
+
   const handleTestConnection = () => {
     if (!activeProject) return;
     const projectId = activeProject.id;
@@ -1149,6 +1236,7 @@ function App() {
             onSyncAll={handleSyncAllItems}
             onSyncFiles={handleSyncFiles}
             onRecreateService={handleRecreateService}
+            onEnsureServices={handleEnsureServices}
             onAccessLog={handleNginxAccessLog}
             onReloadNginx={handleNginxReload}
             onNativeDbBackup={handleNativeDbBackup}

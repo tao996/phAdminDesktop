@@ -129,6 +129,32 @@ pub(crate) fn safe_name(value: &str) -> String {
     }
 }
 
+/// 每个项目独占一个 Docker 网络。
+///
+/// 不能多个项目共用同一个网络：compose 会把服务名（mysql / redis / php / nginx）注册成网络 alias，
+/// 共用网络时这些名字会同时指向两个项目的容器，DNS 随机命中，导致 php 连到别的项目的 mysql、
+/// nginx 转发到别的项目的 php（真实事故：boyu 与 yihe 共用 phalcon-shared）。
+pub(crate) fn project_network(project: &str) -> String {
+    let name: String = project
+        .trim()
+        .chars()
+        .map(|character| {
+            let character = character.to_ascii_lowercase();
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let name = name.trim_matches('-');
+    if name.is_empty() {
+        "app-net".to_string()
+    } else {
+        format!("{name}-net")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +164,16 @@ mod tests {
         assert_eq!(safe_name("boyu/demo db"), "boyu_demo_db");
         assert_eq!(safe_name(""), "project");
         assert_eq!(safe_name("a-b_c9"), "a-b_c9");
+    }
+
+    #[test]
+    fn project_network_is_per_project() {
+        assert_eq!(project_network("boyu"), "boyu-net");
+        assert_eq!(project_network("yihe"), "yihe-net");
+        assert_eq!(project_network(" Boyu "), "boyu-net");
+        assert_eq!(project_network("my project"), "my-project-net");
+        assert_eq!(project_network(""), "app-net");
+        // 两个项目绝不能共用一个网络
+        assert_ne!(project_network("boyu"), project_network("yihe"));
     }
 }

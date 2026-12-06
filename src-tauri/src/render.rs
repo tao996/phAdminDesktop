@@ -19,7 +19,7 @@ pub(crate) fn render_env(project: &str, remote_path: &str, nginx_port: i64) -> S
         nginx_port,
         "",
         "",
-        "phalcon-shared",
+        &crate::deploy_context::project_network(project),
     )
 }
 
@@ -85,7 +85,10 @@ pub(crate) fn deployment_vars(
     );
     vars.insert("TZ", env_or("TZ", "Asia/Shanghai")?);
     vars.insert("NGINX_PORT", context.nginx_port.to_string());
-    vars.insert("DOCKER_NETWORK", context.target.docker_network.clone());
+    vars.insert(
+        "DOCKER_NETWORK",
+        crate::deploy_context::project_network(&context.project),
+    );
     vars.insert("MYSQL_USER", env_or("MYSQL_USER", &context.project)?);
     vars.insert(
         "MYSQL_DATABASE",
@@ -194,12 +197,11 @@ pub fn render_config_preview(
         .db
         .lock()
         .map_err(|error| format!("数据库连接被占用: {error}"))?;
-    let (project, remote_path, nginx_port, docker_network) = connection
+    let (project, remote_path, nginx_port) = connection
         .query_row(
-            "SELECT p.name, d.remote_path, d.nginx_port, s.docker_network
+            "SELECT p.name, d.remote_path, d.nginx_port
              FROM deployments d
              JOIN projects p ON p.id = d.project_id
-             JOIN servers s ON s.id = d.server_id
              WHERE d.id = ?1",
             [&deployment_id],
             |row| {
@@ -207,7 +209,6 @@ pub fn render_config_preview(
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
                 ))
             },
         )
@@ -232,7 +233,7 @@ pub fn render_config_preview(
         nginx_port,
         &mysql_password,
         &redis_password,
-        &docker_network,
+        &crate::deploy_context::project_network(&project),
     ))
 }
 
@@ -503,12 +504,11 @@ pub fn generated_config_status(
         .db
         .lock()
         .map_err(|error| format!("数据库连接被占用: {error}"))?;
-    let (_project, _remote_path, nginx_port, ssl, domain, _docker_network) = connection
+    let (_project, _remote_path, nginx_port, ssl, domain) = connection
         .query_row(
-            "SELECT p.name, d.remote_path, d.nginx_port, d.ssl, d.domain, s.docker_network
+            "SELECT p.name, d.remote_path, d.nginx_port, d.ssl, d.domain
              FROM deployments d
              JOIN projects p ON p.id = d.project_id
-             JOIN servers s ON s.id = d.server_id
              WHERE d.id = ?1",
             [&deployment_id],
             |row| {
@@ -518,7 +518,6 @@ pub fn generated_config_status(
                     row.get::<_, i64>(2)?,
                     row.get::<_, i64>(3)?,
                     row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
                 ))
             },
         )
@@ -783,7 +782,7 @@ mod tests {
         assert!(env.contains("NGINX_PORT=8071"));
         assert!(env.contains("DATA_PATH_HOST=/data/demo"));
         assert!(env.contains("PHP_IMAGE=authus/phalcon:5.23.0"));
-        assert!(env.contains("DOCKER_NETWORK=phalcon-shared"));
+        assert!(env.contains("DOCKER_NETWORK=demo-net"));
         assert!(!env.contains("{{"));
     }
 
@@ -800,15 +799,18 @@ mod tests {
         );
         assert!(env.contains("MYSQL_PASSWORD=mysql-secret"));
         assert!(env.contains("REDIS_PASSWORD=redis-secret"));
+        // 网络名由渲染器按项目生成（已做字符清洗），模板只放占位符。
         assert!(env.contains("DOCKER_NETWORK=shared-net"));
     }
 
     #[test]
-    fn compose_uses_external_shared_network() {
+    fn compose_uses_external_project_network() {
         let compose =
             crate::templates::builtin_content("docker-compose.yaml").expect("builtin compose");
         assert!(compose.contains("external: true"));
-        assert!(compose.contains("${DOCKER_NETWORK:-phalcon-shared}"));
+        // 不允许回退到共享网络：共用网络会让服务名 alias 互相抢解析。
+        assert!(!compose.contains("phalcon-shared"));
+        assert!(compose.contains("${DOCKER_NETWORK:?"));
     }
 
     #[test]

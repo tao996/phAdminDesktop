@@ -352,6 +352,31 @@ cargo fmt --check
   `git --git-dir=<目标>/.git --work-tree=<目标> pull --ff-only`；
 - 第二同步项（如 `src/App/Modules/yihe`）会拼接成绝对路径后执行；
 - 已在 yihe 实测：主仓库 fast-forward 56 个文件，模块仓库 `186f55f..1221e35` 更新成功。
+### bundle 同步兼容旧版 git
+
+- 「同步全部」的 bundle 同步原先在远端执行 `git -C <目标> fetch ...`，aliyun（CentOS 7，git 1.8.3.1）报
+  `Unknown option: -C`，整个同步全部失败；
+- 远端改为先 `cd <目标>` 再执行 `git fetch` / `merge --ff-only` / `reset --hard`（脚本见
+  `commands::remote_bundle_sync_script`，单测断言不再出现 `git -C`）；
+- 本地侧同样不再拼 `-C`：改用 `git` 的 `current_dir`（`run_git(Some(dir), ...)`），worktree 也不会因 `.git` 是文件而失败；
+- 已在 aliyun 用同一台 CentOS 7（git 1.8.3.1）实测三条路径：首次 `git clone`（13 MB、344 个提交的 bundle）、
+  已存在仓库 `fetch` + `fast-forward`、历史不一致时 `reset --hard FETCH_HEAD`，均成功；
+- git 2.54 生成的 v2 bundle 可被 1.8.3.1 读取，无需降级打包。
+### 环境检测
+
+- 「部署与升级」新增「环境检测」按钮（每个项目/部署一个），只读探测目标服务器：
+  系统（`/etc/os-release`：centos / ubuntu / debian…、arch、kernel）、登录账号与 sudo、
+  `git --version` 及是否支持 `-C`、`docker --version` 与守护进程、`docker compose`（v2）与
+  `docker-compose`（v1）、宿主机 nginx / certbot、内存、项目目录所在分区剩余空间、目录是否存在/可写；
+- 探测脚本只输出 `KEY=value`（见 `environment::PROBE`），避免解析本地化文本；缺工具时继续返回其它结果；
+- 结果写入 `settings` 表 `environment:<deployment_id>`（JSON），面板显示 OS / 账号 / Git / Docker /
+  Compose / 资源 + 分级提示，可展开原始输出；重启后仍显示上次结果；
+- 提示分三级：error（缺 git / docker / docker compose、docker 守护进程未启动）、warn（git < 1.8.5、
+  compose 只有 v1、内存/磁盘不足、目录不可写、非 root 且无 sudo）、info（目录待创建、无宿主机 nginx）；
+- 「开始部署」前如果存在 error 级提示，会弹确认框列出问题，确认后才继续；
+- 命令选择：探测结果里带 `compose`（v2/v1/none）与 `composeCommand`（`docker compose` / `docker-compose`），
+  供后续按环境选命令；当前部署流程仍统一使用 `docker compose`（v2），没有静默降级到已停止维护的 v1；
+- git 侧已在代码里统一用兼容写法（`cd` / `--git-dir`），因此 distro 差异不再影响 git 同步命令。
 ### 同步文件
 
 - 「部署与升级」新增「同步文件」按钮：准备运行目录 → 生成 `.env` / `nginx.conf` / `docker-compose.yaml` / `config.php` / 容器配置 / 自定义模板 → 上传并校验；
@@ -381,6 +406,54 @@ cargo fmt --check
   - 移除：`docker compose rm -sf <service>`，需二次确认，镜像/数据卷/项目文件保留；
 - yihe 实测：php 从 5.13.0 重建为 5.23.0，Nginx 自动重载后 `https://yihe.gu19.cn/m/tao` 返回 200；
 - 500 原因可在「容器 → php → 日志」查看（本次为 `config.php` 缺逗号导致 PHP Parse error）。
+### 打开的项目标签会记忆
+
+- 之前每次启动都会打开默认的前两个项目，即使上次已全部关闭：`readBootState` 默认取前两个，
+  `applyWorkspace` 在 `openIds` 为空时又补回前两个；
+- 现在用 `localStorage` 的 `phadmin.project-tabs` 记忆 `{ open, active }`（空数组也保存）；
+- 启动时优先恢复记忆；`applyWorkspace` 只在「从未有过记忆」或「记忆里的项目都已不存在」时才补默认两个；
+- 全部关闭后重启保持空标签，不会再自动打开；首次升级后还没有记忆，会按默认打开一次。
+### 项目网络隔离（2026-12-06 严重故障）
+
+- 现象：boyu 页面偶发 500；应用日志 `Phalcon\Storage\Exceptions\AuthenticationFailed: Failed to authenticate with the Redis server`，
+  手工 `nginx -s reload` 无效；同一时间 yihe 也可能被影响；
+- 根因：compose 把服务名（`mysql` / `redis` / `php` / `nginx`）注册成网络 alias。boyu 与 yihe 共用
+  `phalcon-shared` 后，同一 alias 同时指向两个项目的容器，Docker DNS 轮询返回两个 IP：
+  - `boyu-php` 的 `mysql` 解析到 `yihe-mysql`（172.19.0.2），PDO 报
+    `Access denied for user 'admin'@'172.19.0.6'` → 500；
+  - `boyu-nginx` 的 `php` 同时解析到 `boyu-php` 与 `yihe-php`，可能把请求转给别的项目；
+  - Redis 同理：boyu 密码连 yihe-redis → `AuthenticationFailed`；
+- 现场处置：给 boyu 建独立网络 `boyu-net`，`.env` 的 `DOCKER_NETWORK` 指向它，
+  `docker compose up -d --force-recreate` 后 `phpMyAdmin` 一并迁移；验证 `PDO` 落到 `boyu_db`、Redis `auth=true`、
+  本地 10/10 与 `https://gu19.cn` 均 200；
+- 代码修复（防复发）：
+  - `deploy_context::project_network(project)` → `<project>-net`，每个项目独占网络；
+  - `render.rs` 的 `{{DOCKER_NETWORK}}` 改为项目网络（不再用服务器的 `docker_network` 设置）；
+  - `deploy.rs` 的 `ensure_project_network` 部署前创建项目网络；
+  - phpMyAdmin 原本就反查 mysql 容器的网络，自动跟随；
+  - 服务器表单里的「共享网络名」已移除，`servers.docker_network` 仅保留兼容旧数据；
+- 注意：旧构建的 app 仍会渲染 `phalcon-shared`，必须先重启 app 再点「同步文件 / 开始部署」。
+### 补齐未运行服务
+
+- 「容器 → 全部操作」新增「补齐未运行服务」：
+  - `docker compose config --services` 读 `docker-compose.yaml` 声明的服务，`docker compose ps --services` 读运行中的服务，
+    差集即缺失/停止的服务，逐服务 `docker compose up -d <服务>` 重建；
+  - 同时做网络一致性检查：`docker compose config --format json` 得到每个服务期望的网络（已解析 `${DOCKER_NETWORK}`），
+    `docker compose ps --format '{{.Service}}|{{.Name}}|{{.Networks}}'` 得到实际网络；不一致的服务用
+    `docker compose up -d --force-recreate <服务>` 重建（`up -d` 不会迁移已存在容器的网络）；
+  - 与「全部启动」（`docker compose start`）的区别：`start` 只能启动已存在的容器，容器被 `rm` 掉之后（如移除 php 升级镜像）
+    必须 `up -d` 才会重新创建；补齐后如果 php 在其中且 nginx 未重建，会自动 `nginx -s reload` 重新解析上游；
+  - 「全部重启」也改为 `up -d --force-recreate`：原来不带 `--force-recreate` 时，compose 会认为容器已是最新，
+    只打印 `Running`，并不会真正重启/迁移网络；
+  - 后端命令 `services::ensure_services`（`ensure_services_for` 可单测），输出声明/运行中/未运行/网络不一致清单与执行结果；
+  - aliyun 实测（compose v2.21）：两服务项目删掉一个后 `docker compose start` 无动作，差集 + `up -d` 恢复成功；
+- 已知事故与修复（2026-12-06，boyu）：同步文件把 compose 换成外部网络 `phalcon-shared` 后，旧容器（mysql/nginx/redis）
+  仍在自动网络 `phalcon-admin_backend`，「补齐」只补了 php，导致 nginx 报
+  `host not found in upstream "php"`、站点 502；用 `docker compose up -d --force-recreate` 全部对齐到 `phalcon-shared` 后恢复 200。
+  上面的一致性检查就是针对这个场景加的；
+- 已知边界：`up -d` 需要镜像可用。aliyun 上 `authus/phalcon:5.23.0` 不在本地且 Docker Hub 不可直连，
+  会走 daemon 的 registry mirror；若拉取失败，终端会显示 compose 原始报错，可改用镜像标签
+  （yihe 的 `.env` 用的是 `registry.cn-shenzhen.aliyuncs.com/authus/phalcon:5.23.0`）。
 ### 文件预览单文件上传 / 线上对照
 
 - 文件预览右侧新增：

@@ -620,6 +620,21 @@ pub fn list_template_rows(
     Ok(result)
 }
 
+/// 读文本列，兼容被外部工具写成 BLOB 的历史数据（SQLite 是动态类型）。
+fn read_text_column(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<String> {
+    use rusqlite::types::ValueRef;
+    match row.get_ref(index)? {
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            Ok(String::from_utf8_lossy(bytes).into_owned())
+        }
+        other => Err(rusqlite::Error::InvalidColumnType(
+            index,
+            "content".to_string(),
+            other.data_type(),
+        )),
+    }
+}
+
 pub fn get_template_row(
     connection: &Connection,
     path: &str,
@@ -628,7 +643,7 @@ pub fn get_template_row(
         .query_row(
             "SELECT content, updated_at FROM templates WHERE path = ?1",
             [path],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((read_text_column(row, 0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|error| format!("读取模板失败: {error}"))
@@ -1790,5 +1805,23 @@ mod tests {
         let settings = config.settings.expect("settings");
         assert_eq!(settings.config["app"]["debug"], false);
         assert_eq!(settings.nginx["ssl"], true);
+    }
+
+    #[test]
+    fn reads_template_content_stored_as_blob() {
+        let connection = rusqlite::Connection::open_in_memory().expect("open memory db");
+        migrate(&connection).expect("migrate");
+        // 外部工具（sqlite3 readfile 等）可能把 TEXT 列写成 BLOB；读取要兼容。
+        connection
+            .execute(
+                "INSERT INTO templates (path, content, kind) VALUES ('.env', ?1, 'override')",
+                [b"# blob content".as_slice()],
+            )
+            .expect("insert blob");
+
+        let (content, _) = get_template_row(&connection, ".env")
+            .expect("read template")
+            .expect("row");
+        assert_eq!(content, "# blob content");
     }
 }

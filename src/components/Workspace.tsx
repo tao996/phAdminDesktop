@@ -38,6 +38,7 @@ interface WorkspaceProps {
   onSyncAll: () => Promise<void>;
   onSyncFiles: () => Promise<void>;
   onRecreateService: (service: string) => Promise<void>;
+  onEnsureServices: () => Promise<void>;
   onConnectionError: () => void;
   refreshVersion: number;
 }
@@ -76,6 +77,7 @@ export function Workspace({
   onSyncAll,
   onSyncFiles,
   onRecreateService,
+  onEnsureServices,
   onConnectionError,
   refreshVersion,
 }: WorkspaceProps) {
@@ -262,6 +264,7 @@ export function Workspace({
             onExecuteCommand={onExecuteCommand}
             onConnectionError={onConnectionError}
             onRecreateService={onRecreateService}
+            onEnsureServices={onEnsureServices}
             refreshVersion={refreshVersion}
           />
         )}

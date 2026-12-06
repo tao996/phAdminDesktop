@@ -117,6 +117,43 @@ export interface SyncItem {
   excludes: string[];
 }
 
+export interface EnvironmentWarning {
+  level: "error" | "warn" | "info";
+  code: string;
+  message: string;
+}
+
+export interface EnvironmentReport {
+  deploymentId: string;
+  checkedAt: number;
+  osId: string;
+  osName: string;
+  osVersion: string;
+  osFamily: string;
+  kernel: string;
+  arch: string;
+  shell: string;
+  user: string;
+  isRoot: boolean;
+  hasSudo: boolean;
+  gitVersion: string | null;
+  gitDashC: boolean;
+  dockerVersion: string | null;
+  dockerDaemon: boolean;
+  composeV2: string | null;
+  composeV1: string | null;
+  compose: "v2" | "v1" | "none";
+  composeCommand: string | null;
+  nginxVersion: string | null;
+  certbotVersion: string | null;
+  memoryTotalMb: number | null;
+  diskFreeMb: number | null;
+  remotePathExists: boolean;
+  remotePathWritable: boolean;
+  warnings: EnvironmentWarning[];
+  transcript: string;
+}
+
 export interface DeploymentSettings {
   config: unknown;
   hooks: unknown;
@@ -213,6 +250,10 @@ export async function recreateService(
   service: string,
 ): Promise<string> {
   return invoke<string>("recreate_service", { deploymentId, service });
+}
+
+export async function ensureServices(deploymentId: string): Promise<string> {
+  return invoke<string>("ensure_services", { deploymentId });
 }
 
 export async function uploadProjectFile(
@@ -767,6 +808,18 @@ export async function readNginxLog(
 
 export async function checkServer(deploymentId: string): Promise<string> {
   return invoke<string>("check_server", { deploymentId });
+}
+
+export async function detectEnvironment(
+  deploymentId: string,
+): Promise<EnvironmentReport> {
+  return invoke<EnvironmentReport>("detect_environment", { deploymentId });
+}
+
+export async function loadEnvironment(
+  deploymentId: string,
+): Promise<EnvironmentReport | null> {
+  return invoke<EnvironmentReport | null>("load_environment", { deploymentId });
 }
 
 export interface SslResult {

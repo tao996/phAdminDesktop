@@ -1,11 +1,13 @@
 version: '3.5'
 
-# 统一模板：所有服务接入服务器配置的共享外部网络（docker.network）
-# 这样不同项目的容器可以互相访问（例如共享 mysql/redis）。
+# 每个项目独占一个外部网络（<项目名>-net，由桌面端部署前创建）。
+# 不要多个项目共用同一个网络：compose 会把服务名（mysql/redis/php/nginx）注册成
+# 网络 alias，共用时同名 alias 会同时指向两个项目的容器，DNS 随机命中，导致
+# php 连到别的项目的 mysql、nginx 转发到别的项目的 php（真实事故：502/500）。
 networks:
   backend:
     external: true
-    name: ${DOCKER_NETWORK:-phalcon-shared}
+    name: ${DOCKER_NETWORK:?DOCKER_NETWORK 未设置，请先同步 .env}
 
 services:
   nginx:

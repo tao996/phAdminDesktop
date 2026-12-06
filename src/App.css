@@ -1977,6 +1977,77 @@ select:focus-visible,
   white-space: nowrap;
 }
 
+/* ---------------- Environment check ---------------- */
+
+.env-caption {
+  padding: 0 16px;
+}
+
+.env-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 16px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.env-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  border-radius: 6px;
+  background: #0d121b;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.env-warning.error {
+  border-left-color: var(--red);
+  color: #ff9ba5;
+}
+
+.env-warning.warn {
+  border-left-color: #f5be50;
+  color: #f5be50;
+}
+
+.env-warning.info {
+  border-left-color: #58a6ff;
+}
+
+.env-warning svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.env-transcript {
+  margin: 12px 16px 16px;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.env-transcript summary {
+  cursor: pointer;
+}
+
+.env-transcript pre {
+  max-height: 220px;
+  margin-top: 8px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0d121b;
+  font-family: var(--mono);
+  font-size: 9px;
+  white-space: pre-wrap;
+}
+
 .domain-list {
   display: flex;
   flex-wrap: wrap;

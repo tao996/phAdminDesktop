@@ -73,10 +73,11 @@ AGENTS.md            本文件
 
 `php admin` 的全部功能已原生接管，桌面端是唯一执行内核：
 
-- **部署**：`handleStartDeploy` → 同步全部 → `prepare_runtime_assets` → 渲染并上传 `.env` / nginx / compose / `src/config/config.php` / 容器配置 → `start_deploy`（确保共享网络存在 → compose up → nginx reload → 可选重启 php → 健康检查）→ 失败恢复部署前配置；
-- **容器**：`docker compose` 命令经 `run_command` 执行（ps / logs / restart / up -d）；
+- **部署**：`handleStartDeploy` → 同步全部 → `prepare_runtime_assets` → 渲染并上传 `.env` / nginx / compose / `src/config/config.php` / 容器配置 → `start_deploy`（确保项目网络存在 → compose up → nginx reload → 可选重启 php → 健康检查）→ 失败恢复部署前配置；
+- **容器**：`docker compose` 命令经 `run_command` 执行（ps / logs / restart / up -d）；`ensure_services` 对照 compose 声明的服务补齐未运行项（`up -d <服务>`，php 补齐后自动 reload nginx）；
 - **配置**：`render.rs` 生成、`config_apply.rs` 上传回读、备份/恢复/清理；
 - **Nginx（宿主机）**：`publish_nginx_config` / `remove_nginx_config` / `reload_host_nginx` / `read_nginx_log` / `check_server`；
+- **环境检测**：`environment::detect_environment` / `load_environment` 探测 OS、账号、git / docker / compose、磁盘与目录权限，结果存 `settings`（`environment:<deployment_id>`），部署前对 error 级问题二次确认；
 - **SSL**：`enable_ssl`（certbot webroot + 证书链接 + 切换 HTTPS 配置）；
 - **数据库**：`backup_database` / `list_database_backups` / `restore_database_backup`（恢复前快照）、`migrate_database`、`seed_database`、`install_backup_cron` / `remove_backup_cron`；
 - **项目**：`create_project` / `update_project`（Remote/Local + 部署目录 + 可编辑 APP_NAME/MYSQL_DATABASE + OPEN_PORT/域名/SSL + 代码同步项 + PHP 配置）、`reset_project`（主仓库 + git/bundle 同步目录 `git reset --hard`）、`generate_git_deploy_key`；

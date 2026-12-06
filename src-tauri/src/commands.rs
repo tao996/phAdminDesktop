@@ -18,6 +18,26 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// 远端 bundle 同步脚本。
+///
+/// 不能用 `git -C`：CentOS 7 自带的 git 1.8.3.1 没有该选项（线上 aliyun 实测），
+/// 因此先 `cd` 到目标目录再执行 git。
+fn remote_bundle_sync_script(bundle: &str, dest: &str, branch: &str) -> String {
+    let dest = dest.trim_end_matches('/');
+    let parent = Path::new(dest)
+        .parent()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| "/tmp".to_string());
+    format!(
+        "set -e\ntrap \"rm -f {bundle}\" EXIT\nif [ -d {git_dir} ]; then\n  cd {dest}\n  git fetch {bundle} {branch}\n  if ! git merge --ff-only FETCH_HEAD; then\n    echo '远程仓库历史与本地不一致，强制对齐到本地提交'\n    git reset --hard FETCH_HEAD\n  fi\nelse\n  mkdir -p {parent}\n  git clone -b {branch} {bundle} {dest}\nfi\n",
+        bundle = shell_quote(bundle),
+        git_dir = shell_quote(&format!("{dest}/.git")),
+        dest = shell_quote(dest),
+        branch = shell_quote(branch.trim()),
+        parent = shell_quote(&parent),
+    )
+}
+
 fn target_relative_path(target: &runner::Target, relative: &str) -> String {
     if target.kind == "filesystem" {
         PathBuf::from(target.remote_path.trim_end_matches(['/', '\\']))
@@ -83,9 +103,15 @@ fn copy_tree(source: &Path, destination: &Path, excludes: &[String]) -> Result<u
     Ok(copied)
 }
 
-fn run_git(args: &[String]) -> Result<String, String> {
-    let output = Command::new("git")
-        .args(args)
+fn run_git(dir: Option<&Path>, args: &[String]) -> Result<String, String> {
+    let mut command = Command::new("git");
+    command.args(args);
+    if let Some(dir) = dir {
+        // 用 current_dir 代替 `git -C`：旧版 git（含 Git for Windows）没有 -C，
+        // 且 worktree 里 `.git` 是文件，`--git-dir` 方式会失败。
+        command.current_dir(dir);
+    }
+    let output = command
         .output()
         .map_err(|error| format!("启动 git 失败: {error}"))?;
     let text = format!(
@@ -185,9 +211,13 @@ pub fn recreate_service(
         runner::load_target(&connection, &deployment_id)?
     };
 
-    let mut args = vec!["compose".to_string(), "up".to_string(), "-d".to_string()];
+    let mut args = vec![
+        "compose".to_string(),
+        "up".to_string(),
+        "-d".to_string(),
+        "--force-recreate".to_string(),
+    ];
     if service != "all" {
-        args.push("--force-recreate".to_string());
         args.push("--no-deps".to_string());
         args.push(service.clone());
     }
@@ -846,9 +876,13 @@ pub fn sync_bundle_item(
             branch.trim().to_string()
         };
         let mut transcript = String::new();
-        let mut run = |args: Vec<String>| -> Result<(), String> {
-            transcript.push_str(&format!("$ git {}\n", args.join(" ")));
-            let output = run_git(&args)?;
+        let mut run = |dir: &Path, args: Vec<String>| -> Result<(), String> {
+            transcript.push_str(&format!(
+                "$ cd {} && git {}\n",
+                dir.display(),
+                args.join(" ")
+            ));
+            let output = run_git(Some(dir), &args)?;
             transcript.push_str(&output);
             if !output.ends_with('\n') {
                 transcript.push('\n');
@@ -857,39 +891,47 @@ pub fn sync_bundle_item(
         };
 
         let bundle_text = bundle_path.to_string_lossy().to_string();
-        run(vec![
-            "-C".to_string(),
-            source.to_string_lossy().to_string(),
-            "bundle".to_string(),
-            "create".to_string(),
-            bundle_text.clone(),
-            branch.clone(),
-        ])?;
+        run(
+            &source,
+            vec![
+                "bundle".to_string(),
+                "create".to_string(),
+                bundle_text.clone(),
+                branch.clone(),
+            ],
+        )?;
 
         if kind == "filesystem" {
             if dest.join(".git").exists() {
-                run(vec![
-                    "-C".to_string(),
-                    dest.to_string_lossy().to_string(),
-                    "fetch".to_string(),
-                    bundle_text,
-                    branch.clone(),
-                ])?;
-                run(vec![
-                    "-C".to_string(),
-                    dest.to_string_lossy().to_string(),
-                    "merge".to_string(),
-                    "--ff-only".to_string(),
-                    "FETCH_HEAD".to_string(),
-                ])?;
+                run(
+                    &dest,
+                    vec!["fetch".to_string(), bundle_text.clone(), branch.clone()],
+                )?;
+                run(
+                    &dest,
+                    vec![
+                        "merge".to_string(),
+                        "--ff-only".to_string(),
+                        "FETCH_HEAD".to_string(),
+                    ],
+                )?;
             } else {
-                run(vec![
-                    "clone".to_string(),
-                    "-b".to_string(),
-                    branch.clone(),
-                    bundle_text,
-                    dest.to_string_lossy().to_string(),
-                ])?;
+                let clone_to = std::path::absolute(&dest).unwrap_or_else(|_| dest.clone());
+                let parent = clone_to
+                    .parent()
+                    .filter(|value| !value.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                run(
+                    &parent,
+                    vec![
+                        "clone".to_string(),
+                        "-b".to_string(),
+                        branch.clone(),
+                        bundle_text,
+                        clone_to.to_string_lossy().to_string(),
+                    ],
+                )?;
             }
         } else {
             let remote_bundle = format!(
@@ -915,20 +957,12 @@ pub fn sync_bundle_item(
                     path.trim().trim_start_matches('/')
                 )
             };
-            let parent = Path::new(&dest_text)
-                .parent()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_else(|| "/tmp".to_string());
             runner::ensure_target_dir(&target, &dest_text)?;
-            let script = format!(
-                "set -e\ntrap 'rm -f {bundle}' EXIT\nif [ -d {git_dir} ]; then\n  git -C {dest} fetch {bundle} {branch}\n  if ! git -C {dest} merge --ff-only FETCH_HEAD; then\n    echo '远程仓库历史与本地不一致，强制对齐到本地提交'\n    git -C {dest} reset --hard FETCH_HEAD\n  fi\nelse\n  mkdir -p {parent}\n  git clone -b {branch} {bundle} {dest}\nfi\n",
-                bundle = shell_quote(&remote_bundle),
-                git_dir = shell_quote(&format!("{dest_text}/.git")),
-                dest = shell_quote(&dest_text),
-                branch = shell_quote(&branch),
-                parent = shell_quote(&parent),
-            );
-            transcript.push_str(&format!("$ ssh {} 'sh -lc ...'\n", target.host));
+            let script = remote_bundle_sync_script(&remote_bundle, &dest_text, &branch);
+            transcript.push_str(&format!(
+                "$ ssh {} 'cd {} && git fetch/merge'\n",
+                target.host, dest_text
+            ));
             let (success, output) =
                 runner::capture_target_command(&target, "sh", &["-lc".to_string(), script])?;
             transcript.push_str(&output);
@@ -1152,5 +1186,38 @@ pub fn sync_ftp_item(
     match error {
         Some(error) => Err(format!("{error}\n{output}")),
         None => Ok(output),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_bundle_script_runs_git_without_dash_c() {
+        let script =
+            remote_bundle_sync_script("/tmp/phadmin-bundle-1.bundle", "/data/boyu", "main");
+        // CentOS 7 的 git 1.8.3.1 不支持 -C，脚本必须 cd 后执行。
+        assert!(!script.contains("git -C"));
+        assert!(script.contains("cd '/data/boyu'"));
+        assert!(script.contains("git fetch '/tmp/phadmin-bundle-1.bundle' 'main'"));
+        assert!(script.contains("git merge --ff-only FETCH_HEAD"));
+        assert!(script.contains("git clone -b 'main' '/tmp/phadmin-bundle-1.bundle' '/data/boyu'"));
+        assert!(script.contains("mkdir -p '/data'"));
+    }
+
+    #[test]
+    fn remote_bundle_script_quotes_paths_with_spaces() {
+        let script = remote_bundle_sync_script("/tmp/a b.bundle", "/data/my app", "main");
+        assert!(script.contains("cd '/data/my app'"));
+        assert!(script.contains("'/tmp/a b.bundle'"));
+        assert!(script.contains("mkdir -p '/data'"));
+    }
+
+    #[test]
+    fn remote_bundle_script_ignores_trailing_slash() {
+        let script = remote_bundle_sync_script("/tmp/x.bundle", "/data/app/", "main");
+        assert!(script.contains("cd '/data/app'"));
+        assert!(script.contains("/data/app/.git"));
     }
 }

@@ -278,23 +278,17 @@ pub fn preview_deploy_plan(
     Ok(build_plan(restart_php, nginx_port))
 }
 
-/// 共享网络由 compose 以 external 引用，部署前确保它存在。
-fn ensure_shared_network(app: &AppHandle, deployment_id: &str) -> Result<(), String> {
-    let target = {
-        let state = app.state::<AppState>();
-        let connection = state
-            .db
-            .lock()
-            .map_err(|error| format!("数据库连接被占用: {error}"))?;
-        runner::load_target(&connection, deployment_id)?
-    };
-    let network = target.docker_network.trim();
+/// compose 以 external 引用项目独占网络，部署 / 补齐服务前确保它存在。
+///
+/// 每个项目一个网络：共用网络会让 compose 的服务名（mysql / redis / php / nginx）
+/// 互相抢解析，php 可能连到别的项目的数据库。
+pub(crate) fn ensure_docker_network(target: &runner::Target, network: &str) -> Result<(), String> {
+    let network = network.trim();
     if network.is_empty() {
         return Ok(());
     }
-
     let (exists, _) = runner::capture_target_command(
-        &target,
+        target,
         "docker",
         &[
             "network".to_string(),
@@ -307,7 +301,7 @@ fn ensure_shared_network(app: &AppHandle, deployment_id: &str) -> Result<(), Str
     }
 
     let (created, output) = runner::capture_target_command(
-        &target,
+        target,
         "docker",
         &[
             "network".to_string(),
@@ -316,9 +310,23 @@ fn ensure_shared_network(app: &AppHandle, deployment_id: &str) -> Result<(), Str
         ],
     )?;
     if !created {
-        return Err(format!("创建共享网络 {network} 失败: {}", output.trim()));
+        return Err(format!("创建项目网络 {network} 失败: {}", output.trim()));
     }
     Ok(())
+}
+
+fn ensure_project_network(app: &AppHandle, deployment_id: &str) -> Result<(), String> {
+    let (target, network) = {
+        let state = app.state::<AppState>();
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        let context = crate::deploy_context::load(&connection, deployment_id)?;
+        let network = crate::deploy_context::project_network(&context.project);
+        (context.target, network)
+    };
+    ensure_docker_network(&target, &network)
 }
 
 #[tauri::command]
@@ -377,7 +385,7 @@ pub fn start_deploy(
     let deployment_id_for_thread = deployment_id.clone();
     let steps_for_thread = steps.clone();
     thread::spawn(move || {
-        if let Err(error) = ensure_shared_network(&app_for_thread, &deployment_id_for_thread) {
+        if let Err(error) = ensure_project_network(&app_for_thread, &deployment_id_for_thread) {
             finish_deploy(
                 &app_for_thread,
                 &deploy_id_for_thread,
