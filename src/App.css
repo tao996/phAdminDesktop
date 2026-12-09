@@ -4940,5 +4940,50 @@ select:focus-visible,
 
 .plan-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+.plan-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.plan-tab {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.plan-tab:hover {
+  color: var(--text);
+}
+
+.plan-tab.active {
+  border-color: var(--border);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.release-status.failed {
+  background: rgba(255, 107, 129, 0.12);
+  color: #ff9ba5;
+}
+
+.release-status.rejected,
+.release-status.expired {
+  background: rgba(140, 150, 170, 0.12);
+  color: var(--muted);
+}
+
+.release-status.approved,
+.release-status.running {
+  background: rgba(91, 140, 255, 0.12);
+  color: #8caeff;
 }

@@ -35,6 +35,8 @@ pub struct Plan {
     pub created_by: String,
     pub created_at: String,
     pub expires_at: i64,
+    /// 执行结果摘要（成功输出或错误，最多 2000 字符，已脱敏）。
+    pub result: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,7 +56,7 @@ pub struct PlanInput<'a> {
     pub ttl_seconds: i64,
 }
 
-const COLUMNS: &str = "id, deployment_id, kind, payload_json, diff_hash, risk, status, created_by, created_at, expires_at";
+const COLUMNS: &str = "id, deployment_id, kind, payload_json, diff_hash, risk, status, created_by, created_at, expires_at, result";
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
@@ -83,6 +85,7 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Plan> {
         created_by: row.get(7)?,
         created_at: row.get(8)?,
         expires_at: row.get(9)?,
+        result: row.get(10)?,
     })
 }
 
@@ -408,17 +411,17 @@ pub fn finish(
     if status != "succeeded" && status != "failed" {
         return Err("计划结果只能是 succeeded 或 failed".to_string());
     }
+    let detail = crate::redact::text(detail);
+    let detail = detail.chars().take(2000).collect::<String>();
     let changed = connection
         .execute(
-            "UPDATE plans SET status = ?1 WHERE id = ?2 AND status = 'running'",
-            params![status, plan_id],
+            "UPDATE plans SET status = ?1, result = ?2 WHERE id = ?3 AND status = 'running'",
+            params![status, &detail, plan_id],
         )
         .map_err(|error| format!("更新计划结果失败: {error}"))?;
     if changed != 1 {
         return Err("计划不在执行中，无法写结果".to_string());
     }
-    let detail = crate::redact::text(detail);
-    let detail = detail.chars().take(2000).collect::<String>();
     let plan = get(connection, plan_id)?;
     let _ = audit::record(
         connection,
@@ -789,6 +792,29 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
     }
 }
 
+/// 为部署创建「回滚到上一版本」的计划；仍走正常审批。
+pub fn create_rollback(state: &AppState, deployment_id: &str) -> Result<Plan, String> {
+    let connection = state
+        .db
+        .lock()
+        .map_err(|error| format!("数据库连接被占用: {error}"))?;
+    let current = crate::release::latest_deployed(&connection, deployment_id)?
+        .ok_or_else(|| "当前部署没有发布记录".to_string())?;
+    let previous = crate::release::previous_deployed(&connection, &current)?
+        .ok_or_else(|| "没有更早的发布记录可回滚".to_string())?;
+    create(
+        &connection,
+        PlanInput {
+            deployment_id,
+            kind: "release.rollback",
+            payload: serde_json::json!({"releaseId": previous.id}),
+            risk: "high",
+            created_by: "gui",
+            ttl_seconds: PLAN_TTL_SECONDS,
+        },
+    )
+}
+
 /// 校验审批、执行计划并写回结果。
 pub fn apply(
     state: &AppState,
@@ -950,7 +976,9 @@ mod tests {
         assert!(consume(&connection, &plan.id, "token-12345678").is_err());
 
         finish(&connection, &plan.id, "succeeded", "done").expect("finish");
-        assert_eq!(get(&connection, &plan.id).expect("get").status, "succeeded");
+        let finished = get(&connection, &plan.id).expect("get");
+        assert_eq!(finished.status, "succeeded");
+        assert_eq!(finished.result, "done");
 
         drop(connection);
         let _ = std::fs::remove_file(path);
@@ -1018,6 +1046,44 @@ mod tests {
         assert_eq!(open_approvals, 1);
         drop(connection);
         drop(other);
+        drop(state);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rollback_plan_targets_the_previous_release() {
+        let (path, connection) = temp_db();
+        let first = crate::release::create(
+            &connection,
+            "deploy-1",
+            "abc1234",
+            "",
+            "",
+            "",
+            "",
+            "deployed",
+        )
+        .expect("first");
+        let second = crate::release::create(
+            &connection,
+            "deploy-1",
+            "def5678",
+            "",
+            "",
+            "",
+            "",
+            "deployed",
+        )
+        .expect("second");
+        let state = AppState::new(connection);
+
+        let plan = create_rollback(&state, "deploy-1").expect("rollback plan");
+        assert_eq!(plan.kind, "release.rollback");
+        assert_eq!(plan.risk, "high");
+        let payload: Value = serde_json::from_str(&plan.payload_json).expect("payload");
+        assert_eq!(payload["releaseId"], first.id);
+        assert_ne!(payload["releaseId"], second.id);
+
         drop(state);
         let _ = std::fs::remove_file(path);
     }

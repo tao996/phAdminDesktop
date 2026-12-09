@@ -1185,8 +1185,8 @@ function App() {
           command: "phadmin:server-check",
         },
         {
-          label: "AI 操作审批",
-          description: "查看待审批的 AI 计划并生成执行 token",
+          label: "AI 操作中心",
+          description: "待审批 / 执行中 / 历史计划，生成执行 token",
           command: "phadmin:plans",
         },
       ]
@@ -1197,8 +1197,8 @@ function App() {
           command: "phadmin:server-check",
         },
         {
-          label: "AI 操作审批",
-          description: "查看待审批的 AI 计划并生成执行 token",
+          label: "AI 操作中心",
+          description: "待审批 / 执行中 / 历史计划，生成执行 token",
           command: "phadmin:plans",
         },
       ];

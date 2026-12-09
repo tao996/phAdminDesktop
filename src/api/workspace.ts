@@ -999,10 +999,20 @@ export interface PlanRecord {
   createdBy: string;
   createdAt: string;
   expiresAt: number;
+  result: string;
 }
 
-export async function listPendingPlans(): Promise<PlanRecord[]> {
-  return invoke<PlanRecord[]>("list_pending_plans");
+export async function listPlans(
+  status?: string,
+  limit = 100,
+): Promise<PlanRecord[]> {
+  return invoke<PlanRecord[]>("list_plans", { status, limit });
+}
+
+export async function createRollbackPlan(
+  deploymentId: string,
+): Promise<PlanRecord> {
+  return invoke<PlanRecord>("create_rollback_plan", { deploymentId });
 }
 
 export async function approvePlan(planId: string, token: string): Promise<string> {

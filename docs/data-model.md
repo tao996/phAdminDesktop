@@ -446,7 +446,7 @@ CREATE INDEX idx_runs_deployment_started ON runs(deployment_id, started_at DESC)
 
 ## AI 发布控制面（M0）
 
-`schema_version` 存在 `settings`（当前为 `3`），CLI 写操作必须与桌面端一致。
+`schema_version` 存在 `settings`（当前为 `4`），CLI 写操作必须与桌面端一致。
 
 ```sql
 -- 跨进程 deployment 写锁
@@ -470,7 +470,8 @@ CREATE TABLE plans (
                 CHECK (status IN ('pending','approved','running','succeeded','failed','rejected','expired')),
   created_by    TEXT NOT NULL DEFAULT '',
   created_at    TEXT NOT NULL DEFAULT (datetime('now')),
-  expires_at    INTEGER NOT NULL DEFAULT 0
+  expires_at    INTEGER NOT NULL DEFAULT 0,
+  result        TEXT NOT NULL DEFAULT ''   -- 执行结果摘要（已脱敏，最多 2000 字符）
 );
 
 -- 一次性审批 token（只存哈希）

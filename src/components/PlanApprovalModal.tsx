@@ -3,12 +3,15 @@ import {
   applyPlan,
   approvePlan,
   canUseTauri,
-  listPendingPlans,
+  createRollbackPlan,
+  listPlans,
   loadWorkspace,
   rejectPlan,
   type PlanRecord,
 } from "../api/workspace";
 import { Icon } from "./Icon";
+
+type PlanTab = "pending" | "active" | "history";
 
 interface PlanApprovalModalProps {
   onClose: () => void;
@@ -40,6 +43,16 @@ function expiryText(epoch: number): string {
   if (!epoch) return "不过期";
   return new Date(epoch * 1000).toLocaleString("zh-CN", { hour12: false });
 }
+
+const PLAN_STATUS: Record<string, string> = {
+  pending: "待审批",
+  approved: "已批准",
+  running: "执行中",
+  succeeded: "成功",
+  failed: "失败",
+  rejected: "已拒绝",
+  expired: "已过期",
+};
 
 /// 把计划翻译成人类能看懂的具体动作；未知类型退回 payload。
 function planSteps(plan: PlanRecord): string[] {
@@ -231,9 +244,11 @@ export function PlanApprovalModal({
   onNotify,
 }: PlanApprovalModalProps) {
   const [plans, setPlans] = useState<PlanRecord[]>([]);
+  const [tab, setTab] = useState<PlanTab>("pending");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [creatingRollback, setCreatingRollback] = useState<string | null>(null);
   const [applying, setApplying] = useState<string | null>(null);
   const [tokens, setTokens] = useState<
     Record<string, { token: string; risk: string; kind: string }>
@@ -254,7 +269,7 @@ export function PlanApprovalModal({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void listPendingPlans()
+    void listPlans()
       .then((data) => {
         if (!cancelled) setPlans(data);
       })
@@ -358,6 +373,34 @@ export function PlanApprovalModal({
     }
   };
 
+  const byTab: Record<PlanTab, PlanRecord[]> = {
+    pending: plans.filter((plan) => plan.status === "pending"),
+    active: plans.filter(
+      (plan) => plan.status === "approved" || plan.status === "running",
+    ),
+    history: plans.filter(
+      (plan) => !["pending", "approved", "running"].includes(plan.status),
+    ),
+  };
+  const visiblePlans = byTab[tab];
+
+  const handleRollback = async (plan: PlanRecord) => {
+    if (!window.confirm(`为 ${plan.deploymentId} 创建回滚计划？创建后仍需批准。`)) {
+      return;
+    }
+    setCreatingRollback(plan.id);
+    try {
+      const created = await createRollbackPlan(plan.deploymentId);
+      onNotify(`已创建回滚计划 ${created.id}，请在待审批中批准`);
+      setTab("pending");
+      setReloadKey((value) => value + 1);
+    } catch (reason) {
+      onNotify(messageOf(reason));
+    } finally {
+      setCreatingRollback(null);
+    }
+  };
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
@@ -369,9 +412,10 @@ export function PlanApprovalModal({
         <div className="modal-header">
           <div>
             <span className="section-kicker">AI Plans</span>
-            <h2>AI 操作审批</h2>
+            <h2>AI 操作中心</h2>
             <p className="runs-subtitle">
-              批准后生成一次性 token：可交给 AI 执行，也可直接在弹窗内执行。
+              查看待审批、执行中与历史计划；批准后生成一次性 token，可交给 AI
+              执行，也可直接在弹窗内执行。
             </p>
           </div>
           <button
@@ -397,6 +441,25 @@ export function PlanApprovalModal({
             <Icon name="refresh" size={12} />
             刷新
           </button>
+        </div>
+
+        <div className="plan-tabs">
+          {(
+            [
+              ["pending", `待审批 ${byTab.pending.length}`],
+              ["active", `执行中 ${byTab.active.length}`],
+              ["history", `历史 ${byTab.history.length}`],
+            ] as [PlanTab, string][]
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={`plan-tab${tab === value ? " active" : ""}`}
+              onClick={() => setTab(value)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         {Object.keys(tokens).length > 0 && (
@@ -454,17 +517,21 @@ export function PlanApprovalModal({
         )}
 
         <div className="runs-body">
-          {loading && <div className="runs-empty">正在读取待审批计划…</div>}
+          {loading && <div className="runs-empty">正在读取计划…</div>}
           {!loading && error && <div className="runs-empty error">{error}</div>}
-          {!loading && !error && plans.length === 0 && (
+          {!loading && !error && visiblePlans.length === 0 && (
             <div className="runs-empty">
-              暂无待审批计划。AI 可用 `phadmin-cli plan create` 创建。
+              {tab === "pending"
+                ? "暂无待审批计划。AI 可用 `phadmin-cli plan create` 创建。"
+                : tab === "active"
+                  ? "没有已批准或执行中的计划。"
+                  : "还没有历史计划。"}
             </div>
           )}
           {!loading &&
             !error &&
-            plans.map((plan) => (
-              <div className="plan-card" key={plan.id}>
+            visiblePlans.map((plan) => (
+              <div className={`plan-card status-${plan.status}`} key={plan.id}>
                 <div className="plan-head">
                   <strong>{plan.kind}</strong>
                   <span className="run-id">{plan.id}</span>
@@ -482,25 +549,55 @@ export function PlanApprovalModal({
                   ))}
                 </ul>
                 <pre className="plan-payload">{prettyPayload(plan.payloadJson)}</pre>
+                {plan.result && (
+                  <pre
+                    className={`plan-result ${plan.status === "failed" ? "error" : "ok"}`}
+                  >
+                    {plan.result}
+                  </pre>
+                )}
                 <div className="plan-actions">
-                  <button
-                    type="button"
-                    className="mini-button"
-                    disabled={busyId === plan.id}
-                    onClick={() => void handleApprove(plan)}
-                  >
-                    <Icon name="check" size={11} />
-                    {busyId === plan.id ? "处理中…" : "批准并生成 token"}
-                  </button>
-                  <button
-                    type="button"
-                    className="mini-button danger"
-                    disabled={busyId === plan.id}
-                    onClick={() => void handleReject(plan)}
-                  >
-                    <Icon name="close" size={11} />
-                    拒绝
-                  </button>
+                  {plan.status === "pending" ? (
+                    <>
+                      <button
+                        type="button"
+                        className="mini-button"
+                        disabled={busyId === plan.id}
+                        onClick={() => void handleApprove(plan)}
+                      >
+                        <Icon name="check" size={11} />
+                        {busyId === plan.id ? "处理中…" : "批准并生成 token"}
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-button danger"
+                        disabled={busyId === plan.id}
+                        onClick={() => void handleReject(plan)}
+                      >
+                        <Icon name="close" size={11} />
+                        拒绝
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className={`release-status ${plan.status}`}>
+                        {PLAN_STATUS[plan.status] ?? plan.status}
+                      </span>
+                      {plan.kind === "deploy" && plan.status === "succeeded" && (
+                        <button
+                          type="button"
+                          className="mini-button"
+                          disabled={creatingRollback === plan.id}
+                          onClick={() => void handleRollback(plan)}
+                        >
+                          <Icon name="refresh" size={11} />
+                          {creatingRollback === plan.id
+                            ? "创建中…"
+                            : "回滚到上一版本"}
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             ))}

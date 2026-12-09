@@ -6,12 +6,28 @@ use crate::AppState;
 use crate::plan::{self, APPROVAL_TTL_SECONDS, ApplyResult, Plan};
 
 #[tauri::command]
-pub fn list_pending_plans(state: State<'_, AppState>) -> Result<Vec<Plan>, String> {
+pub fn list_plans(
+    state: State<'_, AppState>,
+    status: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<Plan>, String> {
     let connection = state
         .db
         .lock()
         .map_err(|error| format!("数据库连接被占用: {error}"))?;
-    plan::list(&connection, Some("pending"), 50)
+    plan::list(
+        &connection,
+        status.as_deref(),
+        i64::from(limit.unwrap_or(100).clamp(1, 200)),
+    )
+}
+
+#[tauri::command]
+pub fn create_rollback_plan(
+    state: State<'_, AppState>,
+    deployment_id: String,
+) -> Result<Plan, String> {
+    plan::create_rollback(state.inner(), &deployment_id)
 }
 
 #[tauri::command]
