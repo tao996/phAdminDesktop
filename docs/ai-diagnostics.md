@@ -52,6 +52,11 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd plan show <plan_id>
 .\phadmin-cli.cmd apply <plan_id> --approval <token>
 
+# 发布记录 / 回滚（latest 表示最近一条发布）
+.\phadmin-cli.cmd release list yihe
+.\phadmin-cli.cmd release show <release_id>
+.\phadmin-cli.cmd plan create yihe release.rollback --risk high --payload '{"releaseId":"latest"}'
+
 # 给 AI 用的结构化输出
 .\phadmin-cli.cmd error yihe --format json
 

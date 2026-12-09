@@ -96,6 +96,20 @@ function planSteps(plan: PlanRecord): string[] {
       "5. 健康检查（curl 127.0.0.1:<nginx_port>）",
     ];
   }
+  if (plan.kind === "release.rollback") {
+    let releaseId = "";
+    try {
+      const payload = JSON.parse(plan.payloadJson) as { releaseId?: unknown };
+      if (typeof payload.releaseId === "string") releaseId = payload.releaseId;
+    } catch {
+      // 显示占位符
+    }
+    return [
+      `1. git reset --hard <commit>（发布 ${releaseId || "<releaseId>"}）`,
+      "2. 重新执行部署（容器、nginx、php、健康检查）",
+      "3. 记录一条 rolled_back 发布",
+    ];
+  }
   return [`payload: ${plan.payloadJson}`];
 }
 

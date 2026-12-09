@@ -575,3 +575,12 @@ cargo fmt --check
 - 复用 `deploy::build_plan`，无界面执行，并写 `deploy_runs` / `runs` / `deployments` 状态；
 - `sync::record_run` 提升为服务层共用；
 - vbox3 实测：计划成功，4 个步骤全部通过，健康检查返回首页 HTML（HTTP 200）。
+
+## 发布记录与回滚（2026-12-09）
+
+- 新增 `release.rs`：`sync` / `deploy` 成功后记录发布，commit 取本地仓库 HEAD；
+- `phadmin-cli release list <项目>` / `release show <id>`；
+- `release.rollback` 计划：校验发布属于当前部署、commit 合法 → 远端主仓库 `git reset --hard <commit>` → 重新部署 → 记录 `rolled_back`；
+- `releaseId` 支持 `latest`；
+- vbox3 实测：deploy 后生成 `deployed` 记录；回滚到 latest 成功（git reset + 4 步部署 + 健康检查），生成 `rolled_back` 记录；
+- 限制：只回滚主仓库，带 `path` 的子同步项（bundle/ftp）不在回滚范围内。

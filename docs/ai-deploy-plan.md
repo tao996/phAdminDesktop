@@ -16,7 +16,8 @@
 >   Tauri 审批命令 `list_pending_plans` / `approve_plan` / `reject_plan` / `apply_plan`、
 >   命令面板「AI 操作审批」UI（批准生成一次性 token、可复制命令、可在桌面端直接执行）；
 > - ✅ 执行前先拿跨进程 deployment 锁，再消费审批；锁冲突不会烧掉 token；
-> - ⏳ 下一步：release/rollback、把 GUI 的同步命令也收口到 `services::sync`。
+> - ✅ release 记录：sync / deploy 成功后写入 commit；`release list/show`；`release.rollback` 计划（git reset + 重新部署）。
+> - ⏳ 下一步：把 GUI 的同步命令收口到 `services::sync`，配置生成/上传纳入计划。
 
 ---
 

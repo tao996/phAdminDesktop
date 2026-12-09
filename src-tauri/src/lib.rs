@@ -21,6 +21,7 @@ mod plan_commands;
 mod project_create;
 mod project_ops;
 mod redact;
+mod release;
 mod render;
 mod runner;
 mod secrets;

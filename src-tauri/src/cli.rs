@@ -19,6 +19,8 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli plan list [--status 状态] [--limit N]
   phadmin-cli plan show <plan_id>
   phadmin-cli apply <plan_id> --approval <token>
+  phadmin-cli release list <项目> [--limit N]
+  phadmin-cli release show <release_id>
   phadmin-cli diagnose <项目或部署ID> [--format markdown|json] [--output 文件]
   phadmin-cli error <项目或部署ID>     diagnose 的别名
   phadmin-cli logs <项目> [--source app|php|nginx|nginx-error]
@@ -338,6 +340,58 @@ fn run_apply(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_release(args: &[String]) -> Result<(), String> {
+    let usage = "用法:
+  phadmin-cli release list <项目> [--limit N]
+  phadmin-cli release show <release_id>";
+    let action = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    let connection = open_cli_read_connection()?;
+    match action {
+        "list" => {
+            let target = args.get(1).ok_or_else(|| usage.to_string())?;
+            let mut limit = 20i64;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--limit" => {
+                        index += 1;
+                        limit = args
+                            .get(index)
+                            .ok_or("--limit 需要数字")?
+                            .parse()
+                            .map_err(|_| "--limit 必须是数字".to_string())?;
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let deployment_id = db::resolve_project_deployment(&connection, target)?
+                .ok_or_else(|| format!("项目不存在: {target}"))?;
+            let releases = crate::release::list(&connection, &deployment_id, limit)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&releases)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        "show" => {
+            let release_id = args.get(1).ok_or_else(|| usage.to_string())?;
+            let release = crate::release::get(&connection, release_id)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&release)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        other => Err(format!("未知 release 操作: {other}\n{usage}")),
+    }
+}
+
 fn resolve_deployment(connection: &rusqlite::Connection, query: &str) -> Result<String, String> {
     if let Some(id) = db::resolve_project_deployment(connection, query)? {
         return Ok(id);
@@ -585,6 +639,7 @@ pub fn run() -> Result<(), String> {
         "db" => run_db(rest)?,
         "plan" => run_plan(rest)?,
         "apply" => run_apply(rest)?,
+        "release" => run_release(rest)?,
         "diagnose" | "error" => run_diagnose(rest)?,
         "logs" => run_logs(rest)?,
         "containers" => run_containers(rest)?,

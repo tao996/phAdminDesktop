@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::AppState;
 use crate::audit::{self, AuditEvent};
 use crate::hash::fingerprint;
+use crate::runner;
 use crate::services;
 
 pub const PLAN_TTL_SECONDS: i64 = 60 * 60;
@@ -447,7 +448,10 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            services::sync::sync_items(state, data_dir, &plan.deployment_id, &item_ids)
+            let transcript =
+                services::sync::sync_items(state, data_dir, &plan.deployment_id, &item_ids)?;
+            let _ = crate::release::record(state, &plan.deployment_id, "synced");
+            Ok(transcript)
         }
         "deploy" => {
             let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
@@ -456,7 +460,77 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let outcome = services::deploy::run(state, data_dir, &plan.deployment_id, restart_php)?;
+            let _ = crate::release::record(state, &plan.deployment_id, "deployed");
             serde_json::to_string(&outcome).map_err(|error| format!("结果编码失败: {error}"))
+        }
+        "release.rollback" => {
+            let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
+            let release_id = payload
+                .get("releaseId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "release.rollback 缺少 releaseId".to_string())?;
+            let release = {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|error| format!("数据库连接被占用: {error}"))?;
+                if release_id == "latest" {
+                    crate::release::latest(&connection, &plan.deployment_id)?
+                        .ok_or_else(|| "当前部署没有发布记录".to_string())?
+                } else {
+                    crate::release::get(&connection, release_id)?
+                }
+            };
+            if release.deployment_id != plan.deployment_id {
+                return Err("发布记录不属于当前部署".to_string());
+            }
+            if release.commit_sha.len() < 7
+                || !release.commit_sha.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                return Err(format!("发布记录没有有效的 commit: {}", release.commit_sha));
+            }
+            let target = {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|error| format!("数据库连接被占用: {error}"))?;
+                runner::load_target(&connection, &plan.deployment_id)?
+            };
+            let base = target.remote_path.trim_end_matches(['/', '\\']);
+            let args = vec![
+                format!("--git-dir={base}/.git"),
+                format!("--work-tree={base}"),
+                "reset".to_string(),
+                "--hard".to_string(),
+                release.commit_sha.clone(),
+            ];
+            let (success, output) = runner::capture_target_command(&target, "git", &args)?;
+            if !success {
+                return Err(format!("代码回滚失败: {}", output.trim()));
+            }
+            let deploy = services::deploy::run(state, data_dir, &plan.deployment_id, true)?;
+            {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|error| format!("数据库连接被占用: {error}"))?;
+                let _ = crate::release::create(
+                    &connection,
+                    &plan.deployment_id,
+                    &release.commit_sha,
+                    "",
+                    "",
+                    "",
+                    "",
+                    "rolled_back",
+                );
+            }
+            Ok(serde_json::json!({
+                "release": release,
+                "git": output,
+                "deploy": deploy,
+            })
+            .to_string())
         }
         other => Err(format!("暂不支持的计划类型: {other}")),
     }
