@@ -163,6 +163,17 @@ pub fn load_items(connection: &Connection, deployment_id: &str) -> Result<Vec<Sy
         .map_err(|error| format!("读取同步项失败: {error}"))
 }
 
+pub fn load_item(
+    connection: &Connection,
+    deployment_id: &str,
+    item_id: &str,
+) -> Result<SyncItem, String> {
+    load_items(connection, deployment_id)?
+        .into_iter()
+        .find(|item| item.id == item_id)
+        .ok_or_else(|| format!("同步项不存在: {item_id}"))
+}
+
 struct ItemLock<'a> {
     state: &'a AppState,
     key: String,
@@ -226,6 +237,49 @@ pub(crate) fn record_run(
     }
 }
 
+/// git 同步要执行的参数；GUI（流式执行）与计划执行器（阻塞执行）共用同一套逻辑。
+pub(crate) fn git_sync_args(
+    target: &runner::Target,
+    item: &SyncItem,
+) -> Result<Vec<String>, String> {
+    if item.method != "git" {
+        return Err(format!("当前同步项不是 git，method={}", item.method));
+    }
+    let target_text = sync_target_path(target, &item.path);
+    let git_dir = format!("{}/.git", target_text.trim_end_matches('/'));
+    if runner::target_path_exists(target, &git_dir)? {
+        // 兼容旧版 git：不使用 `git -C`（部分服务器 git 不支持），
+        // 通过 --git-dir / --work-tree 指定仓库目录。
+        let repo_root = target_text.trim_end_matches('/');
+        return Ok(vec![
+            format!("--git-dir={repo_root}/.git"),
+            format!("--work-tree={repo_root}"),
+            "pull".to_string(),
+            "--ff-only".to_string(),
+        ]);
+    }
+    if item.repo.trim().is_empty() {
+        return Err("同步项没有配置 repo，无法 clone".to_string());
+    }
+    let parent = Path::new(&target_text)
+        .parent()
+        .map(|value| value.to_string_lossy().to_string())
+        .ok_or_else(|| "无法确定同步项目标父目录".to_string())?;
+    runner::ensure_target_dir(target, &parent)?;
+    Ok(vec![
+        "clone".to_string(),
+        "--depth=1".to_string(),
+        "-b".to_string(),
+        if item.branch.trim().is_empty() {
+            "main".to_string()
+        } else {
+            item.branch.trim().to_string()
+        },
+        item.repo.trim().to_string(),
+        target_text,
+    ])
+}
+
 fn sync_git_item(
     state: &AppState,
     data_dir: &Path,
@@ -233,9 +287,6 @@ fn sync_git_item(
     item: &SyncItem,
 ) -> Result<String, String> {
     let _lock = ItemLock::acquire(state, format!("{deployment_id}:{}:git", item.id))?;
-    if item.method != "git" {
-        return Err(format!("当前同步项不是 git，method={}", item.method));
-    }
     let target = {
         let connection = state
             .db
@@ -243,40 +294,7 @@ fn sync_git_item(
             .map_err(|error| format!("数据库连接被占用: {error}"))?;
         runner::load_target(&connection, deployment_id)?
     };
-    let target_text = sync_target_path(&target, &item.path);
-    let git_dir = format!("{}/.git", target_text.trim_end_matches('/'));
-    let repo_exists = runner::target_path_exists(&target, &git_dir)?;
-
-    let args = if repo_exists {
-        let repo_root = target_text.trim_end_matches('/');
-        vec![
-            format!("--git-dir={repo_root}/.git"),
-            format!("--work-tree={repo_root}"),
-            "pull".to_string(),
-            "--ff-only".to_string(),
-        ]
-    } else {
-        if item.repo.trim().is_empty() {
-            return Err("同步项没有配置 repo，无法 clone".to_string());
-        }
-        let parent = Path::new(&target_text)
-            .parent()
-            .map(|value| value.to_string_lossy().to_string())
-            .ok_or_else(|| "无法确定同步项目标父目录".to_string())?;
-        runner::ensure_target_dir(&target, &parent)?;
-        vec![
-            "clone".to_string(),
-            "--depth=1".to_string(),
-            "-b".to_string(),
-            if item.branch.trim().is_empty() {
-                "main".to_string()
-            } else {
-                item.branch.trim().to_string()
-            },
-            item.repo.trim().to_string(),
-            target_text,
-        ]
-    };
+    let args = git_sync_args(&target, item)?;
 
     let run_id = next_run_id("git");
     let (success, output) = runner::capture_target_command(&target, "git", &args)?;
@@ -683,6 +701,16 @@ pub fn sync_items(
     Ok(transcript)
 }
 
+/// 单项同步，供 GUI 命令层调用；返回完整 transcript。
+pub fn sync_one(
+    state: &AppState,
+    data_dir: &Path,
+    deployment_id: &str,
+    item_id: &str,
+) -> Result<String, String> {
+    sync_items(state, data_dir, deployment_id, &[item_id.to_string()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,5 +741,45 @@ mod tests {
         assert!(script.contains("cd '/data/boyu'"));
         assert!(script.contains("[ -d '/data/boyu/.git' ]"));
         assert!(!script.contains("/data/boyu//.git"));
+    }
+
+    #[test]
+    fn git_args_choose_clone_or_pull_for_existing_repo() {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("phadmin-sync-args-{millis}"));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let target = runner::Target {
+            remote_path: dir.to_string_lossy().to_string(),
+            kind: "filesystem".to_string(),
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            key_path: String::new(),
+            password: None,
+            passphrase: None,
+        };
+        let item = SyncItem {
+            id: "item-1".to_string(),
+            method: "git".to_string(),
+            name: String::new(),
+            path: String::new(),
+            repo: "git@example.com:demo.git".to_string(),
+            branch: "main".to_string(),
+            excludes: Vec::new(),
+        };
+
+        let args = git_sync_args(&target, &item).expect("clone args");
+        assert_eq!(args.first().map(String::as_str), Some("clone"));
+        assert!(args.contains(&"git@example.com:demo.git".to_string()));
+
+        fs::create_dir_all(dir.join(".git")).expect("fake repo");
+        let args = git_sync_args(&target, &item).expect("pull args");
+        assert!(args.contains(&"pull".to_string()));
+        assert!(args.iter().any(|arg| arg.starts_with("--git-dir=")));
+
+        fs::remove_dir_all(dir).expect("cleanup");
     }
 }

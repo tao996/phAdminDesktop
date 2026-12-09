@@ -42,12 +42,26 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd plan create yihe db.migrate --risk medium
 # 只迁移指定模块（避免其它模块的数据库配置问题阻塞）
 .\phadmin-cli.cmd plan create yihe db.migrate --risk medium --payload '{"module":"tao"}'
+# 恢复本地备份（恢复前自动快照；备份名来自 `db backups`）
+.\phadmin-cli.cmd plan create yihe db.restore --risk high --payload '{"backup":"1793008807288.sql.gz"}'
+# 上传 db/<deployment>/*.sql 并执行 seed
+.\phadmin-cli.cmd plan create yihe db.seed --risk medium
 # 同步代码（items 为空表示全部同步项）
 .\phadmin-cli.cmd plan create yihe sync --risk medium
 .\phadmin-cli.cmd plan create yihe sync --risk medium --payload '{"items":["sync-item-id"]}'
-# 启动 / 更新容器、重载 nginx、重启 php、健康检查
+# 预检 → 上传配置 → 启动 / 更新容器、重载 nginx、重启 php、健康检查 → 后检
 .\phadmin-cli.cmd plan create yihe deploy --risk medium
 .\phadmin-cli.cmd plan create yihe deploy --risk medium --payload '{"restartPhp":false}'
+# 只跑容器步骤：不动配置、跳过预检/后检
+.\phadmin-cli.cmd plan create yihe deploy --risk medium --payload '{"config":false,"preflight":false,"postflight":false}'
+# 部署策略：失败后是否回滚本次上传的配置（默认 true）
+.\phadmin-cli.cmd policy show yihe
+.\phadmin-cli.cmd policy set yihe --rollback-config false
+# 生成并上传配置（payload 可写 {"backup":false} 关闭上传前备份）
+.\phadmin-cli.cmd plan create yihe config --risk medium
+# 只生成到本地目录 / 对比线上文件（不修改）
+.\phadmin-cli.cmd config generate yihe
+.\phadmin-cli.cmd config status yihe
 .\phadmin-cli.cmd plan list --status pending
 .\phadmin-cli.cmd plan show <plan_id>
 .\phadmin-cli.cmd apply <plan_id> --approval <token>
@@ -109,7 +123,7 @@ src-tauri/target/debug/phadmin-cli.exe
 - 不输出 `.env` 内容、SSH 密码、私钥；
 - CLI 没有部署、重启、写文件、执行 SQL 的命令；
 - `db backup` 只读取线上数据库并写本地备份文件，不修改服务器或数据库；
-- `apply` 必须带桌面端审批后的一次性 token；当前支持 `db.backup`、`db.migrate`；
+- `apply` 必须带桌面端审批后的一次性 token；当前支持 `db.backup`、`db.migrate`、`db.restore`、`db.seed`、`sync`、`deploy`、`config`、`release.rollback`；
 - `db.migrate` 会先自动备份数据库，再执行 `php artisan migration r`；
 - 修复仍由用户在桌面端或终端确认后执行。
 

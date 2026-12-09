@@ -1,5 +1,4 @@
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -16,26 +15,6 @@ use crate::runner;
 
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-/// 远端 bundle 同步脚本。
-///
-/// 不能用 `git -C`：CentOS 7 自带的 git 1.8.3.1 没有该选项（线上 aliyun 实测），
-/// 因此先 `cd` 到目标目录再执行 git。
-fn remote_bundle_sync_script(bundle: &str, dest: &str, branch: &str) -> String {
-    let dest = dest.trim_end_matches('/');
-    let parent = Path::new(dest)
-        .parent()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "/tmp".to_string());
-    format!(
-        "set -e\ntrap \"rm -f {bundle}\" EXIT\nif [ -d {git_dir} ]; then\n  cd {dest}\n  git fetch {bundle} {branch}\n  if ! git merge --ff-only FETCH_HEAD; then\n    echo '远程仓库历史与本地不一致，强制对齐到本地提交'\n    git reset --hard FETCH_HEAD\n  fi\nelse\n  mkdir -p {parent}\n  git clone -b {branch} {bundle} {dest}\nfi\n",
-        bundle = shell_quote(bundle),
-        git_dir = shell_quote(&format!("{dest}/.git")),
-        dest = shell_quote(dest),
-        branch = shell_quote(branch.trim()),
-        parent = shell_quote(&parent),
-    )
 }
 
 fn target_relative_path(target: &runner::Target, relative: &str) -> String {
@@ -70,64 +49,6 @@ pub struct ApplicationLogFile {
     pub name: String,
     pub size: u64,
     pub modified: i64,
-}
-
-fn path_excluded(relative: &str, excludes: &[String]) -> bool {
-    excludes.iter().any(|pattern| {
-        let pattern = pattern.trim().trim_matches('/');
-        !pattern.is_empty() && (relative == pattern || relative.starts_with(&format!("{pattern}/")))
-    })
-}
-
-fn copy_tree(source: &Path, destination: &Path, excludes: &[String]) -> Result<usize, String> {
-    fs::create_dir_all(destination).map_err(|error| format!("创建目录失败: {error}"))?;
-    let mut copied = 0;
-    for entry in fs::read_dir(source).map_err(|error| format!("读取目录失败: {error}"))? {
-        let entry = entry.map_err(|error| format!("读取目录项失败: {error}"))?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        if path_excluded(&name, excludes) {
-            continue;
-        }
-        let source_path = entry.path();
-        let destination_path = destination.join(&name);
-        let metadata =
-            fs::symlink_metadata(&source_path).map_err(|error| format!("读取文件失败: {error}"))?;
-        if metadata.is_dir() {
-            copied += copy_tree(&source_path, &destination_path, excludes)?;
-        } else if metadata.is_file() {
-            fs::copy(&source_path, &destination_path)
-                .map_err(|error| format!("复制文件失败: {error}"))?;
-            copied += 1;
-        }
-    }
-    Ok(copied)
-}
-
-fn run_git(dir: Option<&Path>, args: &[String]) -> Result<String, String> {
-    let mut command = Command::new("git");
-    command.args(args);
-    if let Some(dir) = dir {
-        // 用 current_dir 代替 `git -C`：旧版 git（含 Git for Windows）没有 -C，
-        // 且 worktree 里 `.git` 是文件，`--git-dir` 方式会失败。
-        command.current_dir(dir);
-    }
-    let output = command
-        .output()
-        .map_err(|error| format!("启动 git 失败: {error}"))?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    if output.status.success() {
-        Ok(text)
-    } else {
-        Err(if text.trim().is_empty() {
-            format!("git 退出码 {:?}", output.status.code())
-        } else {
-            text
-        })
-    }
 }
 
 #[tauri::command]
@@ -627,7 +548,7 @@ pub fn sync_git_item(
     deployment_id: String,
     item_id: String,
 ) -> Result<String, String> {
-    let lock_key = format!("{deployment_id}:{item_id}");
+    let lock_key = format!("{deployment_id}:{item_id}:git");
     {
         let mut syncs = state
             .syncs
@@ -639,90 +560,14 @@ pub fn sync_git_item(
     }
 
     let result = (|| -> Result<String, String> {
-        let (method, repo, branch, path) = {
+        let args = {
             let connection = state
                 .db
                 .lock()
                 .map_err(|error| format!("数据库连接被占用: {error}"))?;
-            connection
-                .query_row(
-                    "SELECT method, repo, branch, path
-                     FROM sync_items
-                     WHERE id = ?1 AND deployment_id = ?2",
-                    rusqlite::params![&item_id, &deployment_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                        ))
-                    },
-                )
-                .map_err(|error| format!("同步项不存在: {error}"))?
-        };
-
-        if method != "git" {
-            return Err(format!("暂只支持 git 同步项，当前 method={method}"));
-        }
-
-        let target = {
-            let connection = state
-                .db
-                .lock()
-                .map_err(|error| format!("数据库连接被占用: {error}"))?;
-            runner::load_target(&connection, &deployment_id)?
-        };
-
-        let base = target.remote_path.trim_end_matches(['/', '\\']);
-        let target_text = if path.trim().is_empty() {
-            base.to_string()
-        } else if target.kind == "filesystem" {
-            PathBuf::from(base)
-                .join(path.trim())
-                .to_string_lossy()
-                .to_string()
-        } else {
-            format!(
-                "{}/{}",
-                base.trim_end_matches('/'),
-                path.trim().trim_start_matches('/')
-            )
-        };
-        let git_dir = format!("{}/.git", target_text.trim_end_matches('/'));
-        let repo_exists = runner::target_path_exists(&target, &git_dir)?;
-
-        let args = if repo_exists {
-            // 兼容旧版 git：不使用 `git -C`（部分服务器 git 不支持），
-            // 通过 --git-dir / --work-tree 指定仓库目录。
-            let repo_root = target_text.trim_end_matches('/');
-            vec![
-                format!("--git-dir={repo_root}/.git"),
-                format!("--work-tree={repo_root}"),
-                "pull".to_string(),
-                "--ff-only".to_string(),
-            ]
-        } else {
-            if repo.trim().is_empty() {
-                return Err("同步项没有配置 repo，无法 clone".to_string());
-            }
-            let parent = Path::new(&target_text)
-                .parent()
-                .map(|value| value.to_string_lossy().to_string())
-                .ok_or_else(|| "无法确定同步项目标父目录".to_string())?;
-            runner::ensure_target_dir(&target, &parent)?;
-            vec![
-                "clone".to_string(),
-                "--depth=1".to_string(),
-                "-b".to_string(),
-                if branch.trim().is_empty() {
-                    "main".to_string()
-                } else {
-                    branch.trim().to_string()
-                },
-                repo.trim().to_string(),
-                target_text,
-            ]
+            let target = runner::load_target(&connection, &deployment_id)?;
+            let item = crate::services::sync::load_item(&connection, &deployment_id, &item_id)?;
+            crate::services::sync::git_sync_args(&target, &item)?
         };
 
         runner::run_command(app.clone(), state, deployment_id, "git".to_string(), args)
@@ -764,460 +609,30 @@ pub fn sync_git_item(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_bundle_item(
     app: AppHandle,
     state: State<'_, AppState>,
     deployment_id: String,
     item_id: String,
 ) -> Result<String, String> {
-    let lock_key = format!("{deployment_id}:{item_id}:bundle");
-    {
-        let mut syncs = state
-            .syncs
-            .lock()
-            .map_err(|error| format!("同步锁被占用: {error}"))?;
-        if !syncs.insert(lock_key.clone()) {
-            return Err("该同步项正在执行".to_string());
-        }
-    }
-
-    let (kind, local_path, remote_path, method, branch, path) = {
-        let connection = state
-            .db
-            .lock()
-            .map_err(|error| format!("数据库连接被占用: {error}"))?;
-        connection
-            .query_row(
-                "SELECT s.kind,
-                        COALESCE(NULLIF(p.local_path, ''),
-                                 (SELECT value FROM settings WHERE key = 'local_repo_path'), ''),
-                        d.remote_path, i.method, i.branch, i.path
-                 FROM sync_items i
-                 JOIN deployments d ON d.id = i.deployment_id
-                 JOIN projects p ON p.id = d.project_id
-                 JOIN servers s ON s.id = d.server_id
-                 WHERE i.id = ?1 AND i.deployment_id = ?2",
-                rusqlite::params![&item_id, &deployment_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                    ))
-                },
-            )
-            .map_err(|error| format!("同步项不存在: {error}"))?
-    };
-
-    let bundle_path = app
+    let data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|error| format!("获取数据目录失败: {error}"))?
-        .join("tmp")
-        .join(format!(
-            "bundle-{}.bundle",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|duration| duration.as_millis())
-                .unwrap_or(0)
-        ));
-    if let Some(parent) = bundle_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("创建临时目录失败: {error}"))?;
-    }
-
-    let result = (|| -> Result<String, String> {
-        if method != "bundle" {
-            return Err(format!("当前同步项不是 bundle，method={method}"));
-        }
-
-        let target = {
-            let connection = state
-                .db
-                .lock()
-                .map_err(|error| format!("数据库连接被占用: {error}"))?;
-            runner::load_target(&connection, &deployment_id)?
-        };
-
-        if local_path.trim().is_empty() {
-            return Err("未配置本地仓库路径：请在设置中填写「本地仓库」".to_string());
-        }
-        let source = if path.trim().is_empty() {
-            PathBuf::from(local_path)
-        } else {
-            PathBuf::from(local_path).join(path.trim())
-        };
-        let dest = if path.trim().is_empty() {
-            PathBuf::from(&remote_path)
-        } else {
-            PathBuf::from(&remote_path).join(path.trim())
-        };
-        if !source.join(".git").exists() {
-            return Err(format!("本地源不是 git 仓库: {}", source.display()));
-        }
-        if source.join(".git/shallow").exists() {
-            return Err(format!(
-                "本地仓库是浅克隆，bundle 会缺少历史对象；请先执行 git -C {} fetch --unshallow",
-                source.display()
-            ));
-        }
-        if kind == "filesystem"
-            && let Some(parent) = dest.parent()
-        {
-            fs::create_dir_all(parent).map_err(|error| format!("创建目标父目录失败: {error}"))?;
-        }
-
-        let branch = if branch.trim().is_empty() {
-            "main".to_string()
-        } else {
-            branch.trim().to_string()
-        };
-        let mut transcript = String::new();
-        let mut run = |dir: &Path, args: Vec<String>| -> Result<(), String> {
-            transcript.push_str(&format!(
-                "$ cd {} && git {}\n",
-                dir.display(),
-                args.join(" ")
-            ));
-            let output = run_git(Some(dir), &args)?;
-            transcript.push_str(&output);
-            if !output.ends_with('\n') {
-                transcript.push('\n');
-            }
-            Ok(())
-        };
-
-        let bundle_text = bundle_path.to_string_lossy().to_string();
-        run(
-            &source,
-            vec![
-                "bundle".to_string(),
-                "create".to_string(),
-                bundle_text.clone(),
-                branch.clone(),
-            ],
-        )?;
-
-        if kind == "filesystem" {
-            if dest.join(".git").exists() {
-                run(
-                    &dest,
-                    vec!["fetch".to_string(), bundle_text.clone(), branch.clone()],
-                )?;
-                run(
-                    &dest,
-                    vec![
-                        "merge".to_string(),
-                        "--ff-only".to_string(),
-                        "FETCH_HEAD".to_string(),
-                    ],
-                )?;
-            } else {
-                let clone_to = std::path::absolute(&dest).unwrap_or_else(|_| dest.clone());
-                let parent = clone_to
-                    .parent()
-                    .filter(|value| !value.as_os_str().is_empty())
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("."));
-                run(
-                    &parent,
-                    vec![
-                        "clone".to_string(),
-                        "-b".to_string(),
-                        branch.clone(),
-                        bundle_text,
-                        clone_to.to_string_lossy().to_string(),
-                    ],
-                )?;
-            }
-        } else {
-            let remote_bundle = format!(
-                "/tmp/phadmin-bundle-{}.bundle",
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|duration| duration.as_millis())
-                    .unwrap_or(0)
-            );
-            runner::upload_to_target(&target, &bundle_path, &remote_bundle)?;
-            transcript.push_str(&format!(
-                "$ scp {} -> {}\n",
-                bundle_path.display(),
-                remote_bundle
-            ));
-
-            let dest_text = if path.trim().is_empty() {
-                target.remote_path.trim_end_matches('/').to_string()
-            } else {
-                format!(
-                    "{}/{}",
-                    target.remote_path.trim_end_matches('/'),
-                    path.trim().trim_start_matches('/')
-                )
-            };
-            runner::ensure_target_dir(&target, &dest_text)?;
-            let script = remote_bundle_sync_script(&remote_bundle, &dest_text, &branch);
-            transcript.push_str(&format!(
-                "$ ssh {} 'cd {} && git fetch/merge'\n",
-                target.host, dest_text
-            ));
-            let (success, output) =
-                runner::capture_target_command(&target, "sh", &["-lc".to_string(), script])?;
-            transcript.push_str(&output);
-            if !success {
-                return Err(format!("远程 bundle 同步失败: {}", output.trim()));
-            }
-        }
-
-        let _ = fs::remove_file(&bundle_path);
-        Ok(transcript)
-    })();
-
-    let _ = fs::remove_file(&bundle_path);
-
-    let (status, output, error) = match result {
-        Ok(output) => ("succeeded".to_string(), output, None),
-        Err(error) => ("failed".to_string(), String::new(), Some(error)),
-    };
-    let run_id = format!(
-        "bundle-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_millis())
-            .unwrap_or(0)
-    );
-    let mut log_path: Option<String> = None;
-    if let Ok(log_dir) = app.path().app_data_dir().map(|dir| dir.join("logs")) {
-        let _ = fs::create_dir_all(&log_dir);
-        let path = log_dir.join(format!("{run_id}.log"));
-        if let Ok(mut file) = File::create(&path) {
-            let _ = file.write_all(output.as_bytes());
-            if let Some(error) = &error {
-                let _ = writeln!(file, "[error] {error}");
-            }
-            log_path = Some(path.to_string_lossy().to_string());
-        }
-    }
-
-    if let Ok(connection) = app.state::<AppState>().db.lock() {
-        let _ = connection.execute(
-            "INSERT INTO runs
-                (id, deployment_id, command, args_json, status, exit_code,
-                 started_at, ended_at, log_path, error_summary)
-             VALUES (?1, ?2, 'git bundle', ?3, ?4, ?5, datetime('now'), datetime('now'), ?6, ?7)",
-            rusqlite::params![
-                &run_id,
-                &deployment_id,
-                serde_json::json!(["bundle", item_id]).to_string(),
-                &status,
-                if status == "succeeded" { 0 } else { 1 },
-                log_path.as_deref(),
-                error.as_deref()
-            ],
-        );
-    }
-
-    if let Ok(mut syncs) = app.state::<AppState>().syncs.lock() {
-        syncs.remove(&lock_key);
-    }
-
-    match error {
-        Some(error) => Err(format!("{error}\n{output}")),
-        None => Ok(output),
-    }
+        .map_err(|error| format!("获取数据目录失败: {error}"))?;
+    crate::services::sync::sync_one(state.inner(), &data_dir, &deployment_id, &item_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_ftp_item(
     app: AppHandle,
     state: State<'_, AppState>,
     deployment_id: String,
     item_id: String,
 ) -> Result<String, String> {
-    let lock_key = format!("{deployment_id}:{item_id}:ftp");
-
-    let (local_path, remote_path, method, path, excludes_json) = {
-        let connection = state
-            .db
-            .lock()
-            .map_err(|error| format!("数据库连接被占用: {error}"))?;
-        connection
-            .query_row(
-                "SELECT COALESCE(NULLIF(p.local_path, ''),
-                                 (SELECT value FROM settings WHERE key = 'local_repo_path'), ''),
-                        d.remote_path, i.method, i.path, i.excludes_json
-                 FROM sync_items i
-                 JOIN deployments d ON d.id = i.deployment_id
-                 JOIN projects p ON p.id = d.project_id
-                 WHERE i.id = ?1 AND i.deployment_id = ?2",
-                rusqlite::params![&item_id, &deployment_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                    ))
-                },
-            )
-            .map_err(|error| format!("同步项不存在: {error}"))?
-    };
-
-    let target = {
-        let connection = state
-            .db
-            .lock()
-            .map_err(|error| format!("数据库连接被占用: {error}"))?;
-        runner::load_target(&connection, &deployment_id)?
-    };
-
-    {
-        let mut syncs = state
-            .syncs
-            .lock()
-            .map_err(|error| format!("同步锁被占用: {error}"))?;
-        if !syncs.insert(lock_key.clone()) {
-            return Err("该同步项正在执行".to_string());
-        }
-    }
-
-    let result = (|| -> Result<String, String> {
-        if method != "ftp" {
-            return Err(format!("当前同步项不是 ftp，method={method}"));
-        }
-        if local_path.trim().is_empty() {
-            return Err("未配置本地仓库路径：请在设置中填写「本地仓库」".to_string());
-        }
-        let source = if path.trim().is_empty() {
-            PathBuf::from(local_path)
-        } else {
-            PathBuf::from(local_path).join(path.trim())
-        };
-        if !source.is_dir() {
-            return Err(format!("本地源目录不存在: {}", source.display()));
-        }
-        let excludes: Vec<String> = serde_json::from_str(&excludes_json).unwrap_or_default();
-        let mut transcript = String::new();
-
-        if target.kind == "filesystem" {
-            let dest = if path.trim().is_empty() {
-                PathBuf::from(&remote_path)
-            } else {
-                PathBuf::from(&remote_path).join(path.trim())
-            };
-            transcript.push_str(&format!(
-                "$ copy {} -> {}\n",
-                source.display(),
-                dest.display()
-            ));
-            let copied = copy_tree(&source, &dest, &excludes)?;
-            transcript.push_str(&format!("copied {copied} files\n"));
-        } else {
-            let dest = if path.trim().is_empty() {
-                target.remote_path.trim_end_matches('/').to_string()
-            } else {
-                format!(
-                    "{}/{}",
-                    target.remote_path.trim_end_matches('/'),
-                    path.trim().trim_start_matches('/')
-                )
-            };
-            let parent = Path::new(&dest)
-                .parent()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_else(|| "/tmp".to_string());
-            runner::ensure_target_dir(&target, &parent)?;
-            runner::upload_dir_to_target(&target, &source, &dest)?;
-            transcript.push_str(&format!("$ scp -r {} -> {}\n", source.display(), dest));
-        }
-
-        Ok(transcript)
-    })();
-
-    let (status, output, error) = match result {
-        Ok(output) => ("succeeded".to_string(), output, None),
-        Err(error) => ("failed".to_string(), String::new(), Some(error)),
-    };
-    let run_id = format!(
-        "ftp-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_millis())
-            .unwrap_or(0)
-    );
-    let mut log_path: Option<String> = None;
-    if let Ok(log_dir) = app.path().app_data_dir().map(|dir| dir.join("logs")) {
-        let _ = fs::create_dir_all(&log_dir);
-        let path = log_dir.join(format!("{run_id}.log"));
-        if let Ok(mut file) = File::create(&path) {
-            let _ = file.write_all(output.as_bytes());
-            if let Some(error) = &error {
-                let _ = writeln!(file, "[error] {error}");
-            }
-            log_path = Some(path.to_string_lossy().to_string());
-        }
-    }
-
-    if let Ok(connection) = app.state::<AppState>().db.lock() {
-        let _ = connection.execute(
-            "INSERT INTO runs
-                (id, deployment_id, command, args_json, status, exit_code,
-                 started_at, ended_at, log_path, error_summary)
-             VALUES (?1, ?2, 'ftp sync', ?3, ?4, ?5, datetime('now'), datetime('now'), ?6, ?7)",
-            rusqlite::params![
-                &run_id,
-                &deployment_id,
-                serde_json::json!(["ftp", item_id]).to_string(),
-                &status,
-                if status == "succeeded" { 0 } else { 1 },
-                log_path.as_deref(),
-                error.as_deref()
-            ],
-        );
-    }
-
-    if let Ok(mut syncs) = app.state::<AppState>().syncs.lock() {
-        syncs.remove(&lock_key);
-    }
-
-    match error {
-        Some(error) => Err(format!("{error}\n{output}")),
-        None => Ok(output),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn remote_bundle_script_runs_git_without_dash_c() {
-        let script =
-            remote_bundle_sync_script("/tmp/phadmin-bundle-1.bundle", "/data/boyu", "main");
-        // CentOS 7 的 git 1.8.3.1 不支持 -C，脚本必须 cd 后执行。
-        assert!(!script.contains("git -C"));
-        assert!(script.contains("cd '/data/boyu'"));
-        assert!(script.contains("git fetch '/tmp/phadmin-bundle-1.bundle' 'main'"));
-        assert!(script.contains("git merge --ff-only FETCH_HEAD"));
-        assert!(script.contains("git clone -b 'main' '/tmp/phadmin-bundle-1.bundle' '/data/boyu'"));
-        assert!(script.contains("mkdir -p '/data'"));
-    }
-
-    #[test]
-    fn remote_bundle_script_quotes_paths_with_spaces() {
-        let script = remote_bundle_sync_script("/tmp/a b.bundle", "/data/my app", "main");
-        assert!(script.contains("cd '/data/my app'"));
-        assert!(script.contains("'/tmp/a b.bundle'"));
-        assert!(script.contains("mkdir -p '/data'"));
-    }
-
-    #[test]
-    fn remote_bundle_script_ignores_trailing_slash() {
-        let script = remote_bundle_sync_script("/tmp/x.bundle", "/data/app/", "main");
-        assert!(script.contains("cd '/data/app'"));
-        assert!(script.contains("/data/app/.git"));
-    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("获取数据目录失败: {error}"))?;
+    crate::services::sync::sync_one(state.inner(), &data_dir, &deployment_id, &item_id)
 }

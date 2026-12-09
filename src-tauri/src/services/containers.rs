@@ -6,7 +6,7 @@ use crate::AppState;
 use crate::runner;
 
 /// 对照 compose 文件声明的服务与当前运行的服务，算出需要补起的服务。
-fn missing_services(declared: &[String], running: &[String]) -> Vec<String> {
+pub(crate) fn missing_services(declared: &[String], running: &[String]) -> Vec<String> {
     declared
         .iter()
         .filter(|service| !running.iter().any(|running| running == *service))
@@ -173,7 +173,10 @@ fn parse_service_names(output: &str) -> Vec<String> {
         .collect()
 }
 
-fn compose_services(target: &runner::Target, args: &[&str]) -> Result<Vec<String>, String> {
+pub(crate) fn compose_services(
+    target: &runner::Target,
+    args: &[&str],
+) -> Result<Vec<String>, String> {
     let args: Vec<String> = args.iter().map(|value| value.to_string()).collect();
     let (success, output) = runner::capture_target_command(target, "docker", &args)?;
     if !success {

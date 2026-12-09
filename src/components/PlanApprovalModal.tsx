@@ -59,6 +59,27 @@ function planSteps(plan: PlanRecord): string[] {
       "3. 任一 scope 失败则计划失败（备份保留）",
     ];
   }
+  if (plan.kind === "db.restore") {
+    let backup = "";
+    try {
+      const payload = JSON.parse(plan.payloadJson) as { backup?: unknown };
+      if (typeof payload.backup === "string") backup = payload.backup;
+    } catch {
+      // payload 不是 JSON 时显示占位符
+    }
+    return [
+      `1. 读取本地备份 ${backup || "<backup>"}（.sql / .sql.gz）`,
+      "2. 恢复前先对当前线上数据库做快照备份",
+      "3. 通过 mysql 容器执行 SQL 恢复",
+      "4. 失败时保留快照，可再次恢复",
+    ];
+  }
+  if (plan.kind === "db.seed") {
+    return [
+      "1. 上传本机 db/<deployment>/*.sql 到服务器 src/db/",
+      "2. docker compose exec -T php php artisan db:seed --dir=/var/www/db",
+    ];
+  }
   if (plan.kind === "db.backup") {
     return ["mysqldump → gzip → 本地 backups/<deployment>/<时间戳>.sql.gz"];
   }
@@ -82,18 +103,56 @@ function planSteps(plan: PlanRecord): string[] {
   }
   if (plan.kind === "deploy") {
     let restartPhp = true;
+    let config = true;
+    let preflight = true;
+    let postflight = true;
     try {
-      const payload = JSON.parse(plan.payloadJson) as { restartPhp?: unknown };
+      const payload = JSON.parse(plan.payloadJson) as {
+        restartPhp?: unknown;
+        config?: unknown;
+        preflight?: unknown;
+        postflight?: unknown;
+      };
       if (typeof payload.restartPhp === "boolean") restartPhp = payload.restartPhp;
+      if (typeof payload.config === "boolean") config = payload.config;
+      if (typeof payload.preflight === "boolean") preflight = payload.preflight;
+      if (typeof payload.postflight === "boolean") postflight = payload.postflight;
     } catch {
-      // 默认重启 php
+      // 默认全部执行
     }
     return [
-      "1. 确保项目 Docker 网络存在",
-      "2. docker compose up -d",
-      "3. 容器内 nginx -s reload",
-      restartPhp ? "4. docker compose restart php" : "4. 不重启 php",
-      "5. 健康检查（curl 127.0.0.1:<nginx_port>）",
+      preflight
+        ? "1. 预检：必需密钥、域名、部署目录可写、磁盘空间"
+        : "1. 跳过预检",
+      "2. 准备运行目录（日志 / storage / 容器配置示例）",
+      config
+        ? "3. 生成并上传配置（逐文件回读校验，失败自动回滚）"
+        : "3. 跳过配置生成与上传",
+      "4. 确保项目 Docker 网络存在 → docker compose up -d",
+      `5. 容器内 nginx -s reload${restartPhp ? " → docker compose restart php" : ""}`,
+      "6. 健康检查（curl 127.0.0.1:<nginx_port>）",
+      postflight
+        ? "7. 后检：compose 声明的服务必须全部运行"
+        : "7. 跳过后检",
+      "8. 写入发布记录；失败按部署策略回滚本次配置",
+    ];
+  }
+  if (plan.kind === "config") {
+    let backup = true;
+    try {
+      const payload = JSON.parse(plan.payloadJson) as { backup?: unknown };
+      if (typeof payload.backup === "boolean") backup = payload.backup;
+    } catch {
+      // payload 不是 JSON 时按默认备份展示
+    }
+    return [
+      "1. 本地渲染 .env / nginx.conf / docker-compose.yaml / config.php / 容器配置 / 自定义模板",
+      "2. 应用文件预览中保存的覆盖内容",
+      backup
+        ? "3. 上传前把线上原文件备份为 .bak-<时间戳>"
+        : "3. 不备份线上原文件（直接覆盖）",
+      "4. 逐个上传并回读校验",
+      "5. 任一步失败：恢复本次已覆盖的文件并中止",
     ];
   }
   if (plan.kind === "release.rollback") {

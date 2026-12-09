@@ -6,8 +6,8 @@ use tauri::State;
 
 use crate::AppState;
 use crate::deploy_context::{self, DeploymentContext};
-use crate::render;
 use crate::runner;
+use crate::services::config::render_nginx;
 
 const CONFIG_DIR: &str = "/etc/nginx/conf.d";
 const SSL_DIR: &str = "/etc/nginx/ssl";
@@ -62,7 +62,7 @@ pub(crate) fn publish_config(
     }
 
     let ssl = ssl_override.unwrap_or(context.ssl);
-    let content = render::render_nginx(&context.domains, context.nginx_port, ssl);
+    let content = render_nginx(&context.domains, context.nginx_port, ssl);
     let remote = conf_path(&context.project);
     let stamp = millis();
     let backup = format!("{remote}.bak-{stamp}");

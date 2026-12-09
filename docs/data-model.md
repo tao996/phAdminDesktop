@@ -446,7 +446,7 @@ CREATE INDEX idx_runs_deployment_started ON runs(deployment_id, started_at DESC)
 
 ## AI 发布控制面（M0）
 
-`schema_version` 存在 `settings`（当前为 `2`），CLI 写操作必须与桌面端一致。
+`schema_version` 存在 `settings`（当前为 `3`），CLI 写操作必须与桌面端一致。
 
 ```sql
 -- 跨进程 deployment 写锁
@@ -515,9 +515,13 @@ CREATE TABLE deployment_policies (
   allow_json         TEXT NOT NULL DEFAULT '["read","plan"]',
   approval_level     TEXT NOT NULL DEFAULT 'always',
   maintenance_window TEXT NOT NULL DEFAULT '',
+  policy_json        TEXT NOT NULL DEFAULT '{}',  -- {"rollbackConfigOnFailure":true}
   updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
 );
 ```
+
+`policy_json` 当前只存失败处理：`rollbackConfigOnFailure`（默认 `true`）。
+桌面端或 `phadmin-cli policy set` 修改；部署计划失败时按它决定是否恢复本次上传前的配置。
 
 索引：`plans(deployment_id, created_at DESC)`、`approvals(plan_id)`、
 `releases(deployment_id, created_at DESC)`、`audit_events(deployment_id, created_at DESC)`。

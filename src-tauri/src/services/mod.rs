@@ -2,7 +2,9 @@
 //!
 //! 这里不依赖 Tauri 类型；命令层只做参数校验、路径解析和结果转换。
 
+pub mod config;
 pub mod containers;
 pub mod database;
 pub mod deploy;
+pub mod policy;
 pub mod sync;

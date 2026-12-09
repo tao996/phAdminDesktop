@@ -434,6 +434,28 @@ pub fn finish(
     Ok(())
 }
 
+/// 按部署策略回滚本次配置上传；策略关闭或没有配置时返回 None。
+fn rollback_config_on_failure(
+    state: &AppState,
+    deployment_id: &str,
+    applied: Option<&services::config::AppliedConfig>,
+) -> Result<Option<String>, String> {
+    let policy = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        services::policy::load(&connection, deployment_id)?
+    };
+    if !policy.rollback_config_on_failure {
+        return Ok(None);
+    }
+    let Some(applied) = applied else {
+        return Ok(None);
+    };
+    services::config::rollback_applied_config(state, deployment_id, &applied.files).map(Some)
+}
+
 fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, String> {
     match plan.kind.as_str() {
         "db.backup" => {
@@ -446,6 +468,36 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
             let backup = services::database::backup(state, data_dir, &plan.deployment_id)?;
             let output = services::database::migrate(state, &plan.deployment_id, module)?;
             Ok(serde_json::json!({"backup": backup, "output": output}).to_string())
+        }
+        "db.seed" => services::database::seed(state, data_dir, &plan.deployment_id),
+        "db.restore" => {
+            let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
+            let backup = payload
+                .get("backup")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "db.restore 缺少 backup（本地备份文件名）".to_string())?;
+            let result = services::database::restore(state, data_dir, &plan.deployment_id, backup)?;
+            serde_json::to_string(&result).map_err(|error| format!("结果编码失败: {error}"))
+        }
+        "config" => {
+            let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
+            let backup = payload
+                .get("backup")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let generated =
+                services::config::write_generated_config(state, data_dir, &plan.deployment_id)?;
+            let transcript = services::config::apply_generated_config(
+                state,
+                data_dir,
+                &plan.deployment_id,
+                backup,
+            )?;
+            Ok(serde_json::json!({
+                "generated": generated,
+                "transcript": transcript.transcript,
+            })
+            .to_string())
         }
         "sync" => {
             let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
@@ -471,9 +523,105 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 .get("restartPhp")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let outcome = services::deploy::run(state, data_dir, &plan.deployment_id, restart_php)?;
+            let with_config = payload
+                .get("config")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let run_preflight = payload
+                .get("preflight")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let run_postflight = payload
+                .get("postflight")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+
+            let mut transcript = String::new();
+            if run_preflight {
+                let report = services::deploy::preflight(state, &plan.deployment_id)?;
+                transcript.push_str(&report.summary());
+                if report.has_errors() {
+                    return Err(format!("预检失败:\n{}", report.summary()));
+                }
+            }
+
+            transcript.push_str(&services::config::prepare_runtime_assets(
+                state,
+                &plan.deployment_id,
+            )?);
+            let applied = if with_config {
+                let _ =
+                    services::config::write_generated_config(state, data_dir, &plan.deployment_id)?;
+                let applied = services::config::apply_generated_config(
+                    state,
+                    data_dir,
+                    &plan.deployment_id,
+                    true,
+                )?;
+                transcript.push_str(&applied.transcript);
+                Some(applied)
+            } else {
+                None
+            };
+
+            let outcome =
+                match services::deploy::run(state, data_dir, &plan.deployment_id, restart_php) {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        match rollback_config_on_failure(
+                            state,
+                            &plan.deployment_id,
+                            applied.as_ref(),
+                        ) {
+                            Ok(Some(message)) => {
+                                return Err(format!("{error}\n配置已回滚: {message}"));
+                            }
+                            Ok(None) => {}
+                            Err(rollback_error) => {
+                                return Err(format!("{error}\n配置回滚失败: {rollback_error}"));
+                            }
+                        }
+                        return Err(error);
+                    }
+                };
+            transcript.push_str(&outcome.transcript);
+
+            if run_postflight {
+                match services::deploy::postflight(state, &plan.deployment_id) {
+                    Ok(report) => transcript.push_str(&report.summary()),
+                    Err(error) => {
+                        if let Ok(connection) = state.db.lock() {
+                            let _ = connection.execute(
+                                "UPDATE deployments
+                                 SET status = 'warning', updated_at = datetime('now')
+                                 WHERE id = ?1",
+                                [&plan.deployment_id],
+                            );
+                        }
+                        match rollback_config_on_failure(
+                            state,
+                            &plan.deployment_id,
+                            applied.as_ref(),
+                        ) {
+                            Ok(Some(message)) => {
+                                return Err(format!("{error}\n配置已回滚: {message}"));
+                            }
+                            Ok(None) => {}
+                            Err(rollback_error) => {
+                                return Err(format!("{error}\n配置回滚失败: {rollback_error}"));
+                            }
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+
             let _ = crate::release::record(state, &plan.deployment_id, "deployed");
-            serde_json::to_string(&outcome).map_err(|error| format!("结果编码失败: {error}"))
+            Ok(serde_json::json!({
+                "deploy": outcome,
+                "transcript": transcript,
+            })
+            .to_string())
         }
         "release.rollback" => {
             let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
@@ -778,6 +926,59 @@ mod tests {
         drop(connection);
         drop(other);
         drop(state);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn executes_config_plan_against_filesystem_target() {
+        let (path, connection) = temp_db();
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let remote = std::env::temp_dir().join(format!("phadmin-plan-config-remote-{millis}"));
+        let data_dir = std::env::temp_dir().join(format!("phadmin-plan-config-data-{millis}"));
+        std::fs::create_dir_all(&remote).expect("remote dir");
+        connection
+            .execute(
+                "UPDATE servers SET kind = 'filesystem', host = '', username = '' WHERE id = 's1'",
+                [],
+            )
+            .expect("server");
+        connection
+            .execute(
+                "UPDATE deployments SET remote_path = ?1 WHERE id = 'deploy-1'",
+                [remote.to_string_lossy().to_string()],
+            )
+            .expect("deployment");
+
+        let plan = create(
+            &connection,
+            PlanInput {
+                deployment_id: "deploy-1",
+                kind: "config",
+                payload: serde_json::json!({"backup": true}),
+                risk: "medium",
+                created_by: "test",
+                ttl_seconds: 600,
+            },
+        )
+        .expect("plan");
+        approve(&connection, &plan.id, "token-12345678", "gui", 600).expect("approve");
+
+        let state = AppState::new(connection);
+        let result = apply(&state, &data_dir, &plan.id, "token-12345678").expect("apply");
+        assert_eq!(result.kind, "config");
+        assert!(remote.join(".env").is_file());
+        assert!(remote.join("src/config/config.php").is_file());
+        assert!(remote.join("docker/php/php.ini").is_file());
+        let value: serde_json::Value = serde_json::from_str(&result.result).expect("result json");
+        assert!(value.get("generated").is_some());
+        assert!(value.get("transcript").is_some());
+
+        drop(state);
+        let _ = std::fs::remove_dir_all(remote);
+        let _ = std::fs::remove_dir_all(data_dir);
         let _ = std::fs::remove_file(path);
     }
 }

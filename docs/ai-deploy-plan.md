@@ -12,12 +12,16 @@
 >   共享 service 层（`services/containers.rs`、`services/database.rs`）、
 >   `phadmin-cli schema|db backups|db backup`；
 > - ✅ M1 部分完成：`plan.rs`（创建/列表/审批/一次性消费/完成/拒绝）、
->   `phadmin-cli plan create|list|show`、`phadmin-cli apply`（支持 `db.backup` / `db.migrate` / `sync` / `deploy`）、
+>   `phadmin-cli plan create|list|show`、`phadmin-cli apply`（支持 `db.backup` / `db.migrate` / `sync` / `deploy` / `config` / `release.rollback`）、
 >   Tauri 审批命令 `list_pending_plans` / `approve_plan` / `reject_plan` / `apply_plan`、
 >   命令面板「AI 操作审批」UI（批准生成一次性 token、可复制命令、可在桌面端直接执行）；
 > - ✅ 执行前先拿跨进程 deployment 锁，再消费审批；锁冲突不会烧掉 token；
 > - ✅ release 记录：sync / deploy 成功后写入 commit；`release list/show`；`release.rollback` 计划（git reset + 重新部署）。
-> - ⏳ 下一步：把 GUI 的同步命令收口到 `services::sync`，配置生成/上传纳入计划。
+> - ✅ 配置生成/上传纳入计划：`services/config.rs` 共享给 GUI、CLI 与计划执行器；`config` 计划上传失败自动回滚本次已覆盖文件；`phadmin-cli config generate|status` 只读本地/线上对照。
+> - ✅ GUI 同步命令收口：bundle/ftp 命令复用 `services::sync`，git 流式执行只保留执行方式，路径与参数由服务层统一计算。
+> - ✅ M2 部分完成：`deploy` 计划包含预检（密钥/域名/目录/磁盘）、配置生成上传、部署步骤、后检（服务运行）与发布记录；部署/后检失败按策略回滚配置（`deployment_policies.policy_json`，`phadmin-cli policy show|set`）。
+> - ✅ M3 部分完成：计划支持 `db.backup` / `db.migrate` / `db.restore`（恢复前快照）/ `db.seed`。
+> - ⏳ 下一步：`db status` / `db plan`（迁移版本与风险），以及 release diff / GUI 当前版本展示。
 
 ---
 

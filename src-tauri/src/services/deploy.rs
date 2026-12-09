@@ -17,6 +17,196 @@ use crate::services::sync::record_run;
 
 static DEPLOY_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreflightCheck {
+    pub name: String,
+    /// ok / warn / error
+    pub level: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PreflightReport {
+    pub checks: Vec<PreflightCheck>,
+}
+
+impl PreflightReport {
+    fn push(&mut self, name: &str, level: &str, detail: String) {
+        self.checks.push(PreflightCheck {
+            name: name.to_string(),
+            level: level.to_string(),
+            detail,
+        });
+    }
+
+    pub fn errors(&self) -> Vec<&PreflightCheck> {
+        self.checks
+            .iter()
+            .filter(|check| check.level == "error")
+            .collect()
+    }
+
+    pub fn has_errors(&self) -> bool {
+        !self.errors().is_empty()
+    }
+
+    pub fn summary(&self) -> String {
+        let mut lines = String::from("预检:\n");
+        for check in &self.checks {
+            lines.push_str(&format!(
+                "[{}] {}: {}\n",
+                check.level, check.name, check.detail
+            ));
+        }
+        lines
+    }
+}
+
+fn parse_df_available_mb(output: &str) -> Option<u64> {
+    output.lines().skip(1).find_map(|line| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        columns.get(3)?.parse().ok()
+    })
+}
+
+/// 部署前检查：必需密钥、域名、目标目录可写、磁盘空间。
+pub fn preflight(state: &AppState, deployment_id: &str) -> Result<PreflightReport, String> {
+    let (target, context) = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        (
+            runner::load_target(&connection, deployment_id)?,
+            crate::deploy_context::load(&connection, deployment_id)?,
+        )
+    };
+    let mut report = PreflightReport::default();
+
+    {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        for key in crate::env_vars::REQUIRED_SECRETS {
+            let value =
+                crate::env_vars::resolve(&connection, state.secrets.as_ref(), deployment_id, key)?;
+            if value.unwrap_or_default().trim().is_empty() {
+                report.push(
+                    "secrets",
+                    "error",
+                    format!("缺少必需密钥 {key}（在项目配置的环境变量里填写）"),
+                );
+            } else {
+                report.push("secrets", "ok", format!("{key} 已配置"));
+            }
+        }
+    }
+
+    if context.domains.is_empty() {
+        report.push(
+            "domain",
+            "warn",
+            "未配置域名：宿主机 Nginx / SSL 不可用".to_string(),
+        );
+    } else {
+        report.push("domain", "ok", context.domains.join(", "));
+    }
+
+    let writable = runner::ensure_target_dir(&target, &target.remote_path).and_then(|_| {
+        if target.kind == "filesystem" {
+            let probe = Path::new(&target.remote_path).join(".phadmin-write-test");
+            std::fs::write(&probe, b"ok").map_err(|error| format!("目录不可写: {error}"))?;
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        } else {
+            let script = format!("test -w {}", shell_quote(target.remote_path.trim()));
+            let (success, output) =
+                runner::capture_target_command(&target, "sh", &["-lc".to_string(), script])?;
+            if success {
+                Ok(())
+            } else {
+                Err(format!("目录不可写: {}", output.trim()))
+            }
+        }
+    });
+    match writable {
+        Ok(()) => report.push("remotePath", "ok", target.remote_path.clone()),
+        Err(error) => report.push("remotePath", "error", error),
+    }
+
+    if target.kind != "filesystem" {
+        let (success, output) = runner::capture_target_command(
+            &target,
+            "df",
+            &["-Pm".to_string(), target.remote_path.clone()],
+        )?;
+        if !success {
+            report.push("disk", "warn", format!("磁盘检查失败: {}", output.trim()));
+        } else {
+            match parse_df_available_mb(&output) {
+                Some(mb) if mb < 256 => report.push("disk", "error", format!("可用空间仅 {mb} MB")),
+                Some(mb) if mb < 1024 => {
+                    report.push("disk", "warn", format!("可用空间 {mb} MB，建议清理"))
+                }
+                Some(mb) => report.push("disk", "ok", format!("可用空间 {mb} MB")),
+                None => report.push("disk", "warn", "无法解析 df 输出".to_string()),
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostflightReport {
+    pub declared: Vec<String>,
+    pub running: Vec<String>,
+}
+
+impl PostflightReport {
+    pub fn summary(&self) -> String {
+        format!(
+            "后检: 声明 {} 个服务，运行中 {} 个（{}）\n",
+            self.declared.len(),
+            self.running.len(),
+            self.running.join(", ")
+        )
+    }
+}
+
+/// 部署后检查：compose 声明的服务必须全部在运行。
+pub fn postflight(state: &AppState, deployment_id: &str) -> Result<PostflightReport, String> {
+    let target = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        runner::load_target(&connection, deployment_id)?
+    };
+    let declared = crate::services::containers::compose_services(
+        &target,
+        &["compose", "config", "--services"],
+    )?;
+    if declared.is_empty() {
+        return Err("docker-compose.yaml 没有声明任何服务".to_string());
+    }
+    let running =
+        crate::services::containers::compose_services(&target, &["compose", "ps", "--services"])?;
+    let missing = crate::services::containers::missing_services(&declared, &running);
+    if !missing.is_empty() {
+        return Err(format!("后检失败：服务未运行: {}", missing.join(", ")));
+    }
+    Ok(PostflightReport { declared, running })
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeployOutcome {
@@ -161,4 +351,83 @@ pub fn run(
         status: "succeeded".to_string(),
         transcript,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use crate::secrets::MemoryStore;
+
+    fn temp_test_dir(label: &str) -> PathBuf {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("phadmin-deploy-{label}-{millis}"));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    fn test_state(remote: &Path) -> AppState {
+        let connection = rusqlite::Connection::open_in_memory().expect("memory db");
+        crate::db::migrate(&connection).expect("migrate");
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO servers (id, name, host, environment, status, latency, kind, port, username)
+                    VALUES ('s1', 's1', '', 'test', 'running', '0', 'filesystem', 0, '');
+                 INSERT INTO projects (id, name, title) VALUES ('p1', 'demo', 'demo');
+                 INSERT INTO deployments (id, server_id, project_id, remote_path, nginx_port)
+                    VALUES ('deploy-1', 's1', 'p1', '{}', 8071);",
+                remote.to_string_lossy().replace('\'', "''")
+            ))
+            .expect("fixture");
+        AppState {
+            db: Mutex::new(connection),
+            runs: Mutex::new(HashMap::new()),
+            canceled: Mutex::new(HashSet::new()),
+            syncs: Mutex::new(HashSet::new()),
+            secrets: Arc::new(MemoryStore::default()),
+            tunnels: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[test]
+    fn parses_df_available_space() {
+        let output = "Filesystem     1024-blocks    Used Available Capacity Mounted on\n/dev/sda1          1024000  400000    624000      40% /\n";
+        assert_eq!(parse_df_available_mb(output), Some(624000));
+        assert_eq!(parse_df_available_mb("garbage"), None);
+    }
+
+    #[test]
+    fn preflight_reports_missing_secrets_then_passes() {
+        let remote = temp_test_dir("preflight");
+        let state = test_state(&remote);
+
+        let report = preflight(&state, "deploy-1").expect("preflight");
+        assert!(report.has_errors());
+        assert_eq!(report.errors().len(), 2);
+        assert!(report.summary().contains("MYSQL_PASSWORD"));
+
+        {
+            let connection = state.db.lock().expect("db");
+            connection
+                .execute(
+                    "INSERT INTO env_vars (id, deployment_id, key, value, is_secret)
+                     VALUES ('e1', 'deploy-1', 'MYSQL_PASSWORD', 'pw', 0),
+                            ('e2', 'deploy-1', 'REDIS_PASSWORD', 'rp', 0)",
+                    [],
+                )
+                .expect("env vars");
+        }
+        let report = preflight(&state, "deploy-1").expect("preflight");
+        assert!(!report.has_errors(), "{}", report.summary());
+        assert!(report.summary().contains("remotePath"));
+        assert!(report.summary().contains("[warn] domain"));
+
+        std::fs::remove_dir_all(remote).expect("cleanup");
+    }
 }

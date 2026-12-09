@@ -12,7 +12,7 @@ use crate::models::{
 const SEED_JSON: &str = include_str!("../seed.json");
 
 /// SQLite schema 版本；CLI 写操作必须与桌面端保持一致。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub struct DiagnosticDeployment {
     pub project_name: String,
@@ -413,6 +413,12 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "deployment_settings",
         "config_php",
         "config_php TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        connection,
+        "deployment_policies",
+        "policy_json",
+        "policy_json TEXT NOT NULL DEFAULT '{}'",
     )?;
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_runs_deploy_run

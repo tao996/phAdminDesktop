@@ -19,6 +19,10 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli plan list [--status 状态] [--limit N]
   phadmin-cli plan show <plan_id>
   phadmin-cli apply <plan_id> --approval <token>
+  phadmin-cli config generate <项目>
+  phadmin-cli config status <项目>
+  phadmin-cli policy show <项目>
+  phadmin-cli policy set <项目> --rollback-config true|false
   phadmin-cli release list <项目> [--limit N]
   phadmin-cli release show <release_id>
   phadmin-cli diagnose <项目或部署ID> [--format markdown|json] [--output 文件]
@@ -30,6 +34,9 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
 说明:
   - 默认只读；plan create / apply / db backup 会写本地 SQLite 或本地备份文件
   - apply 必须带 GUI 审批后得到的一次性 token
+  - config generate 只写本地生成目录；config status 对比线上文件，不修改
+  - config 计划的 payload 可写 {"backup":false} 关闭上传前备份
+  - policy set 只改本地 SQLite；部署失败默认回滚本次配置
   - 日志在输出前会脱敏 password/token/secret 等字段
   - 规则只分析最近 120 分钟日志
   - 可用 PHADMIN_DB 环境变量指定数据库路径
@@ -312,6 +319,118 @@ fn run_plan(args: &[String]) -> Result<(), String> {
         }
         other => Err(format!("未知 plan 操作: {other}\n{usage}")),
     }
+}
+
+fn resolve_project(connection: &rusqlite::Connection, target: &str) -> Result<String, String> {
+    db::resolve_project_deployment(connection, target)?
+        .ok_or_else(|| format!("项目不存在: {target}"))
+}
+
+fn run_config(args: &[String]) -> Result<(), String> {
+    let usage = "用法: phadmin-cli config generate|status <项目>";
+    let action = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    let target = args
+        .get(1)
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    let state = open_cli_state()?;
+    let data_dir = app_data_dir()?;
+    let deployment_id = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        resolve_project(&connection, target)?
+    };
+    match action {
+        "generate" => {
+            let files =
+                services::config::write_generated_config(&state, &data_dir, &deployment_id)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&files)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+        }
+        "status" => {
+            let statuses =
+                services::config::remote_config_status(&state, &data_dir, &deployment_id)?;
+            println!("文件\t存在\t有变化");
+            for status in statuses {
+                println!("{}\t{}\t{}", status.file, status.exists, status.changed);
+            }
+        }
+        other => return Err(format!("未知 config 操作: {other}\n{usage}")),
+    }
+    Ok(())
+}
+
+fn run_policy(args: &[String]) -> Result<(), String> {
+    let usage =
+        "用法: phadmin-cli policy show <项目> | policy set <项目> --rollback-config true|false";
+    let action = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    let target = args
+        .get(1)
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    match action {
+        "show" => {
+            let connection = open_cli_read_connection()?;
+            let deployment_id = resolve_project(&connection, target)?;
+            let policy = services::policy::load(&connection, &deployment_id)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&policy)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+        }
+        "set" => {
+            let mut rollback: Option<bool> = None;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--rollback-config" => {
+                        index += 1;
+                        let raw = args.get(index).ok_or("--rollback-config 需要 true/false")?;
+                        rollback = Some(match raw.as_str() {
+                            "true" => true,
+                            "false" => false,
+                            other => {
+                                return Err(format!(
+                                    "--rollback-config 只能是 true/false: {other}"
+                                ));
+                            }
+                        });
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let value = rollback.ok_or_else(|| usage.to_string())?;
+            let state = open_cli_write_state()?;
+            let connection = state
+                .db
+                .lock()
+                .map_err(|error| format!("数据库连接被占用: {error}"))?;
+            let deployment_id = resolve_project(&connection, target)?;
+            let mut policy = services::policy::load(&connection, &deployment_id)?;
+            policy.rollback_config_on_failure = value;
+            services::policy::save(&connection, &deployment_id, &policy)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&policy)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+        }
+        other => return Err(format!("未知 policy 操作: {other}\n{usage}")),
+    }
+    Ok(())
 }
 
 fn run_apply(args: &[String]) -> Result<(), String> {
@@ -639,6 +758,8 @@ pub fn run() -> Result<(), String> {
         "db" => run_db(rest)?,
         "plan" => run_plan(rest)?,
         "apply" => run_apply(rest)?,
+        "config" => run_config(rest)?,
+        "policy" => run_policy(rest)?,
         "release" => run_release(rest)?,
         "diagnose" | "error" => run_diagnose(rest)?,
         "logs" => run_logs(rest)?,

@@ -39,10 +39,11 @@
 当前测试基线：
 
 ```text
-cargo test: 32 passed, 3 ignored
+cargo test: 107 passed, 4 ignored
   - ignored: docker compose 实测（PHADMIN_COMPOSE_DIR）
   - ignored: 系统凭据存储实测（cargo test keychain -- --ignored）
   - ignored: 密钥链路实测（cargo test secret_round_trips -- --ignored）
+  - ignored: 本地 docker compose 容器补齐实测
 cargo clippy -- -D warnings: pass
 npm run typecheck: pass
 npm run build: pass
@@ -584,3 +585,43 @@ cargo fmt --check
 - `releaseId` 支持 `latest`；
 - vbox3 实测：deploy 后生成 `deployed` 记录；回滚到 latest 成功（git reset + 4 步部署 + 健康检查），生成 `rolled_back` 记录；
 - 限制：只回滚主仓库，带 `path` 的子同步项（bundle/ftp）不在回滚范围内。
+
+## 配置计划（生成并上传配置，2026-12-09）
+
+- 新增 `services/config.rs`：配置渲染、生成、上传回读与失败回滚从 `render.rs` / `config_apply.rs` 下沉，GUI、CLI 和计划执行器共用同一实现；
+- `config` 计划类型：payload `{"backup":bool}`（默认 `true`）；执行顺序为 `write_generated_config` → `apply_generated_config`；
+- 上传前逐文件备份为 `.bak-<时间戳>`，上传后逐文件回读校验（根文件、容器配置、自定义模板都校验）；
+- 任一文件上传/校验失败：按逆序恢复本次已覆盖的文件，删除本次新建的文件，错误信息包含回滚数量与失败项；
+- Tauri 命令只保留数据目录解析与 service 调用；`phadmin-cli config generate|status` 提供本地生成与线上对照（只读/只写本地）；
+- 审批 UI 的 `config` 计划展示生成、覆盖、备份、校验、回滚五个步骤；
+- vbox3 实测：成功计划上传 7 个文件并全部 `content matches`；注入 `docker/php` 目录冲突后计划失败并回滚 6 个文件，恢复配置后线上文件与本地生成一致，站点 HTTP 200；
+- 验证：`cargo test` 100 passed（4 ignored）、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`npm run typecheck`、`npm run build` 全部通过。
+
+## GUI 同步命令收口（2026-12-09）
+
+- `services/sync.rs` 新增 `load_item`、`git_sync_args`、`sync_one`：同步项查询、git pull/clone 参数、单项执行只有一套实现；
+- `sync_bundle_item` / `sync_ftp_item` 变为命令层薄封装（`#[tauri::command(async)]`），锁、执行与 runs 记录全部复用服务层；
+- `sync_git_item` 保留流式执行（终端实时输出、可取消），但仓库路径与 git 参数改由 `services::sync::git_sync_args` 计算，锁 key 与服务层统一为 `<deployment>:<item>:git`；
+- 删除 `commands.rs` 中重复的 bundle/ftp 实现、bundle 远端脚本及对应测试（脚本测试已在 `services::sync` 保留）；
+- 验证：`cargo test` 100 passed（4 ignored）、clippy / fmt 通过。
+
+## 部署预检 / 后检与失败策略（2026-12-09）
+
+- `services/deploy.rs` 新增 `preflight`：必需密钥（MYSQL_PASSWORD / REDIS_PASSWORD）、域名、目标目录可写、SSH 磁盘可用空间（<256 MB 为 error，<1024 MB 为 warn）；
+- 新增 `postflight`：compose 声明的服务必须全部在运行；
+- `deploy` 计划现在执行：预检 → 准备运行目录 → 生成并上传配置（失败自动回滚）→ compose / nginx reload / 可选 php 重启 / 健康检查 → 后检 → 发布记录；
+- payload 可关闭单项：`{"config":false}`、`{"preflight":false}`、`{"postflight":false}`、`{"restartPhp":false}`；
+- 部署或后检失败时，按 `deployment_policies.policy_json` 的 `rollbackConfigOnFailure`（默认 `true`）恢复本次配置上传前的文件；
+- 新增 `services/policy.rs` 与 `phadmin-cli policy show|set <项目> --rollback-config true|false`；
+- `schema_version` 升到 3（`deployment_policies.policy_json`）；
+- vbox3 实测：预检通过（磁盘 395 MB 记为 warn）、7 个配置文件上传并回读一致、4 个部署步骤成功、首页 HTTP 200、后检 4/4 服务运行、发布记录写入；
+- 验证：`cargo test` 106 passed（4 ignored）、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`npm run typecheck`、`npm run build` 全部通过。
+
+## 数据库计划补齐（2026-12-09）
+
+- `services/database.rs` 新增 `seed`：上传 `data_dir/db/<deployment>/*.sql` 到 `src/db`，再执行 `php artisan db:seed --dir=/var/www/db`；Tauri 命令只解析数据目录；
+- `plan.rs` 新增 `db.restore`（payload `{"backup":"<本地备份名>"}`，恢复前自动快照）与 `db.seed`；
+- `db.restore` 的备份名由服务层校验（拒绝路径分隔符与非 `.sql` / `.sql.gz` 文件），快照路径写入计划结果；
+- 审批 UI 增加两种计划的步骤说明；
+- 补充 `read_backup_sql` 单测（明文 / gzip / 非法名 / 缺失文件）；
+- 验证：`cargo test` 107 passed（4 ignored）、clippy / fmt / typecheck / build 通过。

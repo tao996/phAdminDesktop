@@ -150,8 +150,16 @@ src-tauri/src/
   db_ops.rs         # 迁移、seed、服务器 crontab 备份
   host_nginx.rs     # 宿主机 Nginx 发布/移除/reload/日志/环境检查/SSL
   project_ops.rs    # 重置代码、部署密钥、SSH 隧道、phpMyAdmin
-  render.rs         # .env / nginx / compose / config.php 渲染
-  config_apply.rs   # 远程配置上传、校验、备份/恢复/清理
+  render.rs         # 配置预览、生成目录状态、打开生成目录
+  config_apply.rs   # 配置上传/备份恢复/运行目录准备的 Tauri 命令层
+  plan.rs           # AI 计划：审批、一次性消费、执行器
+  release.rs        # 发布记录与回滚
+  services/         # 无 Tauri 依赖的共享服务层（GUI / CLI / 计划共用）
+    config.rs       # 配置渲染、生成、上传回读、失败回滚
+    database.rs     # 数据库备份/恢复/迁移
+    deploy.rs       # 无界面部署步骤
+    sync.rs         # git / bundle / ftp 阻塞同步
+    containers.rs   # 容器检查与补齐
   database.rs       # mysqldump 备份、恢复（快照）
   templates/        # env.example / docker-compose.yaml / config.php.template
 ```

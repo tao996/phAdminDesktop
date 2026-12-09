@@ -269,6 +269,64 @@ pub fn migrate(
     Ok(format!("{ready}\n{output}"))
 }
 
+/// 上传 `data_dir/db/<deployment>/` 下的 SQL，再执行 `artisan db:seed --dir=/var/www/db`。
+pub fn seed(state: &AppState, data_dir: &Path, deployment_id: &str) -> Result<String, String> {
+    let context = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        crate::deploy_context::load(&connection, deployment_id)?
+    };
+    if context.target.kind == "filesystem" {
+        return Err("filesystem 目标没有容器，数据库运维命令不可用".to_string());
+    }
+
+    let local_dir = data_dir.join("db").join(deployment_id);
+    let mut transcript = String::new();
+    let remote_dir = format!("{}/src/db", context.remote_path);
+    if local_dir.is_dir() {
+        let mut files = fs::read_dir(&local_dir)
+            .map_err(|error| format!("读取 seed 目录失败: {error}"))?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().map(|ext| ext == "sql").unwrap_or(false))
+            .collect::<Vec<_>>();
+        files.sort();
+        if !files.is_empty() {
+            runner::ensure_target_dir(&context.target, &remote_dir)?;
+        }
+        for file in files {
+            let name = file
+                .file_name()
+                .map(|value| value.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let destination = format!("{remote_dir}/{name}");
+            runner::upload_to_target(&context.target, &file, &destination)?;
+            transcript.push_str(&format!("上传 {name}\n"));
+        }
+    }
+
+    let args = [
+        "compose",
+        "exec",
+        "-T",
+        "php",
+        "php",
+        "artisan",
+        "db:seed",
+        "--dir=/var/www/db",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    let (success, output) = runner::capture_target_command(&context.target, "docker", &args)?;
+    if !success {
+        return Err(format!("Seed 失败: {}", output.trim()));
+    }
+    transcript.push_str(&output);
+    Ok(transcript)
+}
+
 fn migration_args(module: Option<&str>) -> Result<Vec<String>, String> {
     let mut args = [
         "compose",
@@ -334,5 +392,32 @@ mod tests {
         let data_dir = std::env::temp_dir().join("phadmin-download-test");
         assert!(download(&data_dir, &data_dir, "deploy", "../x.sql").is_err());
         assert!(download(&data_dir, &data_dir, "deploy", "x.txt").is_err());
+    }
+
+    #[test]
+    fn reads_plain_and_gzipped_backups() {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let directory = std::env::temp_dir().join(format!("phadmin-backup-read-{millis}"));
+        fs::create_dir_all(&directory).expect("temp dir");
+        fs::write(directory.join("a.sql"), b"SELECT 1;").expect("plain backup");
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(b"SELECT 2;").expect("gzip");
+        fs::write(directory.join("b.sql.gz"), encoder.finish().expect("gzip")).expect("gz backup");
+
+        assert_eq!(
+            read_backup_sql(&directory, "a.sql").expect("plain").1,
+            b"SELECT 1;"
+        );
+        assert_eq!(
+            read_backup_sql(&directory, "b.sql.gz").expect("gz").1,
+            b"SELECT 2;"
+        );
+        assert!(read_backup_sql(&directory, "../a.sql").is_err());
+        assert!(read_backup_sql(&directory, "missing.sql").is_err());
+
+        fs::remove_dir_all(directory).expect("cleanup");
     }
 }

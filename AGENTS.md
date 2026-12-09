@@ -73,13 +73,13 @@ AGENTS.md            本文件
 
 `php admin` 的全部功能已原生接管，桌面端是唯一执行内核：
 
-- **部署**：`handleStartDeploy` → 同步全部 → `prepare_runtime_assets` → 渲染并上传 `.env` / nginx / compose / `src/config/config.php` / 容器配置 → `start_deploy`（确保项目网络存在 → compose up → nginx reload → 可选重启 php → 健康检查）→ 失败恢复部署前配置；
+- **部署**：`handleStartDeploy` → 同步全部 → `prepare_runtime_assets` → 渲染并上传 `.env` / nginx / compose / `src/config/config.php` / 容器配置 → `start_deploy`（确保项目网络存在 → compose up → nginx reload → 可选重启 php → 健康检查）→ 失败恢复部署前配置；AI 的 `deploy` 计划走同一服务层：预检 → 配置上传 → 部署步骤 → 后检 → 发布记录，失败按 `deployment_policies.policy_json` 回滚配置；
 - **容器**：`docker compose` 命令经 `run_command` 执行（ps / logs / restart / up -d）；`ensure_services` 对照 compose 声明的服务补齐未运行项（`up -d <服务>`，php 补齐后自动 reload nginx）；
-- **配置**：`render.rs` 生成、`config_apply.rs` 上传回读、备份/恢复/清理；
+- **配置**：`services/config.rs` 生成、上传回读、失败回滚（GUI / CLI / 计划执行器共用）；`render.rs` 只保留预览与命令层，`config_apply.rs` 负责备份/恢复/清理与运行目录准备；`config` 计划类型（payload `{"backup":bool}`）由 `plan.rs` 执行；
 - **Nginx（宿主机）**：`publish_nginx_config` / `remove_nginx_config` / `reload_host_nginx` / `read_nginx_log` / `check_server`；
 - **环境检测**：`environment::detect_environment` / `load_environment` 探测 OS、账号、git / docker / compose、磁盘与目录权限，结果存 `settings`（`environment:<deployment_id>`），部署前对 error 级问题二次确认；
 - **SSL**：`enable_ssl`（certbot webroot + 证书链接 + 切换 HTTPS 配置）；
-- **数据库**：`backup_database` / `list_database_backups` / `restore_database_backup`（恢复前快照）、`migrate_database`、`seed_database`、`install_backup_cron` / `remove_backup_cron`；
+- **数据库**：`backup_database` / `list_database_backups` / `restore_database_backup`（恢复前快照）、`migrate_database`、`seed_database`、`install_backup_cron` / `remove_backup_cron`；同一套 `services/database.rs` 也是 `db.backup` / `db.migrate` / `db.restore` / `db.seed` 计划类型的执行内核；
 - **项目**：`create_project` / `update_project`（Remote/Local + 部署目录 + 可编辑 APP_NAME/MYSQL_DATABASE + OPEN_PORT/域名/SSL + 代码同步项 + PHP 配置）、`reset_project`（主仓库 + git/bundle 同步目录 `git reset --hard`）、`generate_git_deploy_key`；
 - **模板**：`templates.rs` + `templates` 表存覆盖/自定义；内置默认在 `src-tauri/templates/`；`.env`/compose/config.php/三个容器配置统一走 `{{KEY}}` 渲染，自定义模板按 manifest 上传；
 - **临时通道**：`start_ssh_tunnel` / `stop_ssh_tunnel` / `list_ssh_tunnels`、`start_phpmyadmin` / `stop_phpmyadmin`；

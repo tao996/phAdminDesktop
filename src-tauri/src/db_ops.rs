@@ -31,14 +31,6 @@ fn run_script(context: &DeploymentContext, script: &str) -> Result<(bool, String
     )
 }
 
-fn compose_exec(context: &DeploymentContext, args: &[&str]) -> Result<(bool, String), String> {
-    let args = args
-        .iter()
-        .map(|value| value.to_string())
-        .collect::<Vec<_>>();
-    runner::capture_target_command(&context.target, "docker", &args)
-}
-
 fn parse_time(value: &str) -> Result<(u32, u32), String> {
     let (hour, minute) = value
         .split_once(':')
@@ -156,58 +148,17 @@ fn seed_directory(app: &AppHandle, deployment_id: &str) -> Result<PathBuf, Strin
 }
 
 /// 上传 `app_data/db/<deployment>/` 下的 SQL，再执行 `artisan db:seed --dir=/var/www/db`。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn seed_database(
     app: AppHandle,
     state: State<'_, AppState>,
     deployment_id: String,
 ) -> Result<String, String> {
-    let context = deploy_context::load_state(&state, &deployment_id)?;
-    ensure_remote(&context)?;
-
-    let local_dir = seed_directory(&app, &deployment_id)?;
-    let mut transcript = String::new();
-    let remote_dir = format!("{}/src/db", context.remote_path);
-    if local_dir.is_dir() {
-        let mut files = fs::read_dir(&local_dir)
-            .map_err(|error| format!("读取 seed 目录失败: {error}"))?
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().map(|ext| ext == "sql").unwrap_or(false))
-            .collect::<Vec<_>>();
-        files.sort();
-        if !files.is_empty() {
-            runner::ensure_target_dir(&context.target, &remote_dir)?;
-        }
-        for file in files {
-            let name = file
-                .file_name()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let destination = format!("{remote_dir}/{name}");
-            runner::upload_to_target(&context.target, &file, &destination)?;
-            transcript.push_str(&format!("上传 {name}\n"));
-        }
-    }
-
-    let (success, output) = compose_exec(
-        &context,
-        &[
-            "compose",
-            "exec",
-            "-T",
-            "php",
-            "php",
-            "artisan",
-            "db:seed",
-            "--dir=/var/www/db",
-        ],
-    )?;
-    if !success {
-        return Err(format!("Seed 失败: {}", output.trim()));
-    }
-    transcript.push_str(&output);
-    Ok(transcript)
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("获取数据目录失败: {error}"))?;
+    crate::services::database::seed(state.inner(), &data_dir, &deployment_id)
 }
 
 #[tauri::command]
