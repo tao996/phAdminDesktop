@@ -20,6 +20,9 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli db migrate-plan <项目> [--module 名称] [--risk low|medium|high]
   phadmin-cli db pull <项目> [--tables a,b] [--limit N]
   phadmin-cli db push-plan <项目> --file 相对路径 --tables a,b [--risk high]
+  phadmin-cli db local <项目>
+  phadmin-cli db local-set <项目> --database 库名 [--host H] [--port P] [--user U] [--password P]
+  phadmin-cli db import <项目> --file 相对路径 --tables a,b
   phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high]
   phadmin-cli plan list [--status 状态] [--limit N]
   phadmin-cli plan show <plan_id>
@@ -45,13 +48,13 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   - policy set 只改本地 SQLite；部署失败默认回滚本次配置
   - db status / db plan 只读：迁移版本、待执行文件与高风险写法提示
   - db pull 只读导出到本地并按列名脱敏；db push-plan 只创建计划，执行需要审批
+  - db import 把 pull 的 SQL 导入本机 MySQL（只写本地，不需要审批）
   - 日志在输出前会脱敏 password/token/secret 等字段
   - 规则只分析最近 120 分钟日志
   - 可用 PHADMIN_DB 环境变量指定数据库路径
 "#;
 
-fn app_data_dir() -> Result<PathBuf, String> {
-    #[cfg(target_os = "windows")]
+fn app_data_dir() -> Result<PathBuf, String> {    #[cfg(target_os = "windows")]
     {
         let base = env::var_os("APPDATA").ok_or_else(|| "未找到 APPDATA 环境变量".to_string())?;
         return Ok(PathBuf::from(base).join("cn.gu19.phadmin.desktop"));
@@ -185,8 +188,7 @@ fn open_cli_write_state() -> Result<AppState, String> {
 }
 
 fn run_db(args: &[String]) -> Result<(), String> {
-    let usage =
-        "用法: phadmin-cli db backups|backup|status|plan|migrate-plan|pull|push-plan <项目>";
+    let usage = "用法: phadmin-cli db backups|backup|status|plan|migrate-plan|pull|push-plan|local|local-set|import <项目>";
     let action = args
         .first()
         .map(String::as_str)
@@ -473,6 +475,138 @@ fn run_db(args: &[String]) -> Result<(), String> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&created)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        "local" => {
+            let state = open_cli_state()?;
+            let connection = state
+                .db
+                .lock()
+                .map_err(|error| format!("数据库连接被占用: {error}"))?;
+            match services::local_database::show(
+                &connection,
+                state.secrets.as_ref(),
+                &deployment_id,
+            )? {
+                Some(info) => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&info)
+                        .map_err(|error| format!("输出失败: {error}"))?
+                ),
+                None => println!("未配置本地数据库：db local-set <项目> --database <库名>"),
+            }
+            Ok(())
+        }
+        "local-set" => {
+            let mut host: Option<String> = None;
+            let mut port: Option<u16> = None;
+            let mut user: Option<String> = None;
+            let mut password: Option<String> = None;
+            let mut database: Option<String> = None;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--host" => {
+                        index += 1;
+                        host = Some(args.get(index).ok_or("--host 需要值")?.clone());
+                    }
+                    "--port" => {
+                        index += 1;
+                        port = Some(
+                            args.get(index)
+                                .ok_or("--port 需要数字")?
+                                .parse()
+                                .map_err(|_| "--port 必须是数字".to_string())?,
+                        );
+                    }
+                    "--user" => {
+                        index += 1;
+                        user = Some(args.get(index).ok_or("--user 需要值")?.clone());
+                    }
+                    "--password" => {
+                        index += 1;
+                        password = Some(args.get(index).ok_or("--password 需要值")?.clone());
+                    }
+                    "--database" => {
+                        index += 1;
+                        database = Some(args.get(index).ok_or("--database 需要值")?.clone());
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let database = database.ok_or_else(|| usage.to_string())?;
+            let state = open_cli_write_state()?;
+            let connection = state
+                .db
+                .lock()
+                .map_err(|error| format!("数据库连接被占用: {error}"))?;
+            let existing = services::local_database::load(&connection, &deployment_id)?;
+            let config = services::local_database::LocalDatabase {
+                host: host
+                    .or_else(|| existing.as_ref().map(|value| value.host.clone()))
+                    .unwrap_or_else(|| "127.0.0.1".to_string()),
+                port: port
+                    .or_else(|| existing.as_ref().map(|value| value.port))
+                    .unwrap_or(3306),
+                user: user
+                    .or_else(|| existing.as_ref().map(|value| value.user.clone()))
+                    .unwrap_or_else(|| "root".to_string()),
+                database,
+            };
+            let info = services::local_database::save(
+                &connection,
+                state.secrets.as_ref(),
+                &deployment_id,
+                &config,
+                password.as_deref(),
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&info)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        "import" => {
+            let mut file: Option<String> = None;
+            let mut tables: Vec<String> = Vec::new();
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--file" => {
+                        index += 1;
+                        file = Some(args.get(index).ok_or("--file 需要相对路径")?.clone());
+                    }
+                    "--tables" => {
+                        index += 1;
+                        tables = args
+                            .get(index)
+                            .ok_or("--tables 需要逗号分隔的表名")?
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let file = file.ok_or_else(|| usage.to_string())?;
+            let state = open_cli_state()?;
+            let result = services::local_database::import(
+                &state,
+                &data_dir,
+                &deployment_id,
+                &file,
+                &tables,
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result)
                     .map_err(|error| format!("输出失败: {error}"))?
             );
             Ok(())

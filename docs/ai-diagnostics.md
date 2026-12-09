@@ -46,6 +46,10 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd db pull yihe --tables tao_system_user --limit 100
 # 用拉取出的 SQL 创建 push 计划（checksum + 表白名单；执行仍需审批）
 .\phadmin-cli.cmd db push-plan yihe --file pull/<时间戳>/tao_system_user.sql --tables tao_system_user --risk high
+# 本机 MySQL 配置与导入（只写本地，不经过审批）
+.\phadmin-cli.cmd db local yihe
+.\phadmin-cli.cmd db local-set yihe --database yihe_local
+.\phadmin-cli.cmd db import yihe --file pull/<时间戳>/tao_system_user.sql --tables tao_system_user
 
 # AI 计划：创建 → 查看 → （桌面端审批）→ 执行
 .\phadmin-cli.cmd plan create yihe db.backup --risk low
