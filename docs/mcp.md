@@ -80,6 +80,10 @@ args = ['mcp']
 | `phadmin://projects` | 项目与部署列表 |
 | `phadmin://plans/pending` | 待审批计划 |
 
+## 进度通知
+
+客户端在 `tools/call` 的 `params._meta.progressToken` 里带一个 token 时，server 会在长任务执行期间发送 `notifications/progress`（`progress` 递增，`message` 为当前阶段）。不带 token 则不发通知。
+
 ## 安全边界
 
 - 只读工具直接执行；`plan_create` 只写本地 SQLite；

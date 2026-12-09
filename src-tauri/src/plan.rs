@@ -459,9 +459,16 @@ fn rollback_config_on_failure(
     services::config::rollback_applied_config(state, deployment_id, &applied.files).map(Some)
 }
 
-fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, String> {
+fn execute(
+    state: &AppState,
+    data_dir: &Path,
+    plan: &Plan,
+    progress: &dyn Fn(&str),
+) -> Result<String, String> {
+    progress(&format!("开始执行 {}", plan.kind));
     match plan.kind.as_str() {
         "db.backup" => {
+            progress("备份数据库");
             let result = services::database::backup(state, data_dir, &plan.deployment_id)?;
             serde_json::to_string(&result).map_err(|error| format!("结果编码失败: {error}"))
         }
@@ -487,6 +494,7 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
             let backup = services::database::backup(state, data_dir, &plan.deployment_id)?;
             let mut outputs = Vec::new();
             if modules.is_empty() {
+                progress("迁移全部模块");
                 outputs.push(services::database::migrate(
                     state,
                     &plan.deployment_id,
@@ -495,6 +503,7 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
             } else {
                 let mut done = Vec::new();
                 for module in &modules {
+                    progress(&format!("迁移模块 {module}"));
                     let output =
                         services::database::migrate(state, &plan.deployment_id, Some(module))
                             .map_err(|error| {
@@ -514,13 +523,17 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
             })
             .to_string())
         }
-        "db.seed" => services::database::seed(state, data_dir, &plan.deployment_id),
+        "db.seed" => {
+            progress("上传并执行 seed");
+            services::database::seed(state, data_dir, &plan.deployment_id)
+        }
         "db.restore" => {
             let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
             let backup = payload
                 .get("backup")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "db.restore 缺少 backup（本地备份文件名）".to_string())?;
+            progress(&format!("恢复备份 {backup}（先做快照）"));
             let result = services::database::restore(state, data_dir, &plan.deployment_id, backup)?;
             serde_json::to_string(&result).map_err(|error| format!("结果编码失败: {error}"))
         }
@@ -553,6 +566,7 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 checksum,
                 &tables,
             )?;
+            progress("SQL 已提交");
             serde_json::to_string(&result).map_err(|error| format!("结果编码失败: {error}"))
         }
         "config" => {
@@ -561,8 +575,10 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 .get("backup")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+            progress("生成配置");
             let generated =
                 services::config::write_generated_config(state, data_dir, &plan.deployment_id)?;
+            progress("上传配置并回读校验");
             let transcript = services::config::apply_generated_config(
                 state,
                 data_dir,
@@ -590,6 +606,7 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 .unwrap_or_default();
             let transcript =
                 services::sync::sync_items(state, data_dir, &plan.deployment_id, &item_ids)?;
+            progress("同步完成");
             let _ = crate::release::record(state, &plan.deployment_id, "synced");
             Ok(transcript)
         }
@@ -614,6 +631,7 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
 
             let mut transcript = String::new();
             if run_preflight {
+                progress("预检");
                 let report = services::deploy::preflight(state, &plan.deployment_id)?;
                 transcript.push_str(&report.summary());
                 if report.has_errors() {
@@ -626,8 +644,10 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 &plan.deployment_id,
             )?);
             let applied = if with_config {
+                progress("生成配置");
                 let _ =
                     services::config::write_generated_config(state, data_dir, &plan.deployment_id)?;
+                progress("上传配置并回读校验");
                 let applied = services::config::apply_generated_config(
                     state,
                     data_dir,
@@ -640,10 +660,12 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 None
             };
 
+            progress("启动 / 更新容器");
             let outcome =
                 match services::deploy::run(state, data_dir, &plan.deployment_id, restart_php) {
                     Ok(outcome) => outcome,
                     Err(error) => {
+                        progress("部署失败，检查是否需要回滚配置");
                         match rollback_config_on_failure(
                             state,
                             &plan.deployment_id,
@@ -663,6 +685,7 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
             transcript.push_str(&outcome.transcript);
 
             if run_postflight {
+                progress("后检");
                 match services::deploy::postflight(state, &plan.deployment_id) {
                     Ok(report) => transcript.push_str(&report.summary()),
                     Err(error) => {
@@ -760,10 +783,12 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 "--hard".to_string(),
                 release.commit_sha.clone(),
             ];
+            progress("回滚代码");
             let (success, output) = runner::capture_target_command(&target, "git", &args)?;
             if !success {
                 return Err(format!("代码回滚失败: {}", output.trim()));
             }
+            progress("重新部署");
             let deploy = services::deploy::run(state, data_dir, &plan.deployment_id, true)?;
             {
                 let connection = state
@@ -859,7 +884,20 @@ pub fn apply(
     plan_id: &str,
     token: &str,
 ) -> Result<ApplyResult, String> {
-    apply_with(state, plan_id, token, |plan| execute(state, data_dir, plan))
+    apply_with_progress(state, data_dir, plan_id, token, &|_| {})
+}
+
+/// 带进度回调的执行；MCP 用它发 progress 通知。
+pub fn apply_with_progress(
+    state: &AppState,
+    data_dir: &Path,
+    plan_id: &str,
+    token: &str,
+    progress: &dyn Fn(&str),
+) -> Result<ApplyResult, String> {
+    apply_with(state, plan_id, token, |plan| {
+        execute(state, data_dir, plan, progress)
+    })
 }
 
 fn apply_with<F>(

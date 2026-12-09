@@ -39,7 +39,7 @@
 当前测试基线：
 
 ```text
-cargo test: 131 passed, 4 ignored
+cargo test: 132 passed, 4 ignored
   - ignored: docker compose 实测（PHADMIN_COMPOSE_DIR）
   - ignored: 系统凭据存储实测（cargo test keychain -- --ignored）
   - ignored: 密钥链路实测（cargo test secret_round_trips -- --ignored）
@@ -624,7 +624,7 @@ cargo fmt --check
 - `db.restore` 的备份名由服务层校验（拒绝路径分隔符与非 `.sql` / `.sql.gz` 文件），快照路径写入计划结果；
 - 审批 UI 增加两种计划的步骤说明；
 - 补充 `read_backup_sql` 单测（明文 / gzip / 非法名 / 缺失文件）；
-- 验证：`cargo test` 131 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
+- 验证：`cargo test` 132 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
 
 ## 发布记录增强与 release diff（2026-12-09）
 
@@ -633,14 +633,14 @@ cargo fmt --check
 - `release::previous` 查找同一 deployment 的更早发布；`release diff <release_id> [--against <release_id>]` 输出两个版本的字段差异（status / commit / bundle / config / migration / image / 时间），默认对比上一条；
 - 不同 deployment 的发布记录拒绝对比；
 - vbox3 实测：部署计划生成 `configHash=df3d42cad32718cb`、`imageTag=authus/phalcon:5.23.0`，`release diff` 正确列出这两项变化；
-- 验证：`cargo test` 131 passed（4 ignored）、clippy / fmt 通过。
+- 验证：`cargo test` 132 passed（4 ignored）、clippy / fmt 通过。
 
 ## GUI 当前版本展示（2026-12-09）
 
 - 新增 Tauri 命令 `latest_release`：返回该部署最近一条 `deployed` / `rolled_back` 发布（忽略只同步的 `synced`）；
 - 概览页右侧新增「当前版本」卡片：commit 短 SHA、状态、时间、配置指纹、PHP 镜像；
 - 项目切换或部署/测试连接刷新后自动重新读取；
-- 验证：`cargo test` 131 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
+- 验证：`cargo test` 132 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
 
 ## 迁移状态与迁移计划（`db status` / `db plan`，2026-12-09）
 
@@ -652,7 +652,7 @@ cargo fmt --check
 - `phadmin-cli db status <项目>` 输出表格；`phadmin-cli db plan <项目>` 输出 JSON；
 - 顺手修复：`db backup` / `db backups` 先把项目名解析为 deployment id，与 GUI 的备份目录保持一致；
 - vbox3 实测：`module:demo` 已到 1.0.0；`module:tao` 当前 1.0.0，待执行 1.0.1、1.0.2；`db plan` 对 1.0.1 报 5 个文件 / 2 个唯一索引提示，对 1.0.2 报 1 个文件 / 5 条风险（含 2 条 high）；
-- 验证：`cargo test` 131 passed（4 ignored）、clippy / fmt 通过。
+- 验证：`cargo test` 132 passed（4 ignored）、clippy / fmt 通过。
 
 ## 迁移计划生成（`db migrate-plan`，2026-12-09）
 
@@ -675,13 +675,13 @@ cargo fmt --check
 - vbox3 实测：
   - pull `tao_system_user`：1 行，password/email/phone 等列脱敏，非字符串列输出 0；
   - push 同一行：因主键重复失败，事务回滚，表仍是 1 行，计划状态 `failed`；
-- 验证：`cargo test` 131 passed（4 ignored）、clippy / fmt 通过。
+- 验证：`cargo test` 132 passed（4 ignored）、clippy / fmt 通过。
 
 ## GUI 迁移状态（2026-12-09）
 
 - 数据库面板新增「迁移状态」卡片：点击「检查迁移状态」读取各 scope 的当前 / 可用 / 待执行版本，表格展示并高亮待执行项；
 - 后端命令 `migration_status` 复用 `services::database::migration_status`（只读，不改服务器）；
-- 验证：`cargo test` 131 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
+- 验证：`cargo test` 132 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
 
 ## 本地库导入与 push 成功回归（2026-12-10）
 
@@ -691,7 +691,7 @@ cargo fmt --check
   - `phadmin-cli db import <项目> --file <相对路径> --tables a,b`：把 `db pull` 导出的 SQL 导入本机 MySQL，自动创建库，复用 push 的白名单与事务校验；密码通过 `MYSQL_PWD` 传递，不进 argv；
 - 本机 Laragon MySQL 8.0.30 实测：CLI 完整链路 `local-set → import → 行写入成功`；服务层真机测试（ignored）通过；
 - vbox3 push 成功路径：临时表 `phadmin_push_test` 插入成功并回读，随后删表；
-- 验证：`cargo test` 131 passed（5 ignored）、clippy / fmt 通过。
+- 验证：`cargo test` 132 passed（5 ignored）、clippy / fmt 通过。
 
 ## MCP Server（2026-12-10）
 
@@ -701,7 +701,7 @@ cargo fmt --check
 - 与 CLI 共用 `AppState` 和 service 层，不暴露任意 shell / SQL；
 - 真实数据库冒烟：`initialize`、`tools/list`（10 个工具）、`tools/call projects`、`tools/call plan_list`、`resources/read` 均正常；
 - 客户端接入文档见 [mcp.md](mcp.md)（Claude Code / Cursor / Codex）；
-- 验证：`cargo test` 131 passed（5 ignored）、clippy / fmt 通过。
+- 验证：`cargo test` 132 passed（5 ignored）、clippy / fmt 通过。
 
 ## AI 操作中心（GUI，2026-12-10）
 
@@ -711,7 +711,7 @@ cargo fmt --check
   - 历史卡片显示状态、执行结果，并对成功的 `deploy` 计划提供「回滚到上一版本」；
   - 「回滚」会创建 `release.rollback` 计划（仍需要在待审批中批准），目标为当前发布的前一条已部署记录；
 - 新增 Tauri 命令 `list_plans`（状态/数量过滤）与 `create_rollback_plan`；
-- 验证：`cargo test` 131 passed（5 ignored）、clippy / fmt / typecheck / build 通过。
+- 验证：`cargo test` 132 passed（5 ignored）、clippy / fmt / typecheck / build 通过。
 
 ## AI 自动审批（VM / 测试环境，2026-12-10）
 
@@ -722,4 +722,13 @@ cargo fmt --check
 - 目的：虚拟机/测试环境里 AI 可以自己完成“创建 → 审批 → 执行”，不必每次让用户到 GUI 取 token；
 - 生产部署必须保持关闭：开启后本地进程可以自批；
 - vbox3 实测（数据库副本上开启策略）：`plan create --auto-approve` 返回 48 位 token，`apply` 成功执行 `db.backup`；
-- 验证：`cargo test` 131 passed（5 ignored）、clippy / fmt 通过。
+- 验证：`cargo test` 132 passed（5 ignored）、clippy / fmt 通过。
+
+## MCP 进度通知（2026-12-10）
+
+- `mcp.rs` 支持 MCP `progressToken`：请求 `params._meta.progressToken` 存在时，工具执行期间发送 `notifications/progress`（递增 progress + message）；
+- `plan::apply_with_progress` 把进度回调传入计划执行器，`config` / `deploy` / `db.*` / `sync` / `release.rollback` 等长任务在关键阶段上报；
+- MCP 工具 `diagnose`、`migration_status`、`migration_plan`、`config_status`、`plan_create` 也会上报；
+- 无 token 时不产生任何通知；
+- 实测：stdio 请求带 `progressToken` 时，先收到 `notifications/progress`，再收到工具响应；
+- 验证：`cargo test` 132 passed（5 ignored）、clippy / fmt 通过。

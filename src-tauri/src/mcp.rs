@@ -3,6 +3,7 @@
 //! 协议是 JSON-RPC 2.0，一行一条消息；stdout 只写协议消息，诊断写 stderr。
 //! 工具与 CLI 共用同一套 service 层，不在这里直接拼 shell 或 SQL。
 
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -11,6 +12,44 @@ use serde_json::{Value, json};
 use crate::AppState;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
+
+#[cfg(test)]
+fn ignore(_: Value) {}
+
+/// MCP 的可选进度通知：请求带 `_meta.progressToken` 时才发送。
+struct Progress<'a> {
+    token: Option<Value>,
+    current: Cell<u64>,
+    send: &'a dyn Fn(Value),
+}
+
+impl Progress<'_> {
+    #[cfg(test)]
+    fn disabled() -> Progress<'static> {
+        Progress {
+            token: None,
+            current: Cell::new(0),
+            send: &ignore,
+        }
+    }
+
+    fn report(&self, message: &str) {
+        let Some(token) = &self.token else {
+            return;
+        };
+        let progress = self.current.get() + 1;
+        self.current.set(progress);
+        (self.send)(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {
+                "progressToken": token,
+                "progress": progress,
+                "message": message
+            }
+        }));
+    }
+}
 
 #[derive(Debug)]
 struct RpcError {
@@ -51,8 +90,9 @@ fn serve<R: BufRead, W: Write>(
     state: &AppState,
     data_dir: &Path,
     input: R,
-    mut output: W,
+    output: W,
 ) -> Result<(), String> {
+    let output = RefCell::new(output);
     for line in input.lines() {
         let line = line.map_err(|error| format!("读取 MCP 输入失败: {error}"))?;
         if line.trim().is_empty() {
@@ -62,7 +102,7 @@ fn serve<R: BufRead, W: Write>(
             Ok(value) => value,
             Err(error) => {
                 write_message(
-                    &mut output,
+                    &mut *output.borrow_mut(),
                     &json!({
                         "jsonrpc": "2.0",
                         "id": Value::Null,
@@ -79,7 +119,22 @@ fn serve<R: BufRead, W: Write>(
             .unwrap_or_default()
             .to_string();
         let params = request.get("params").cloned().unwrap_or(Value::Null);
-        let outcome = handle(state, data_dir, &method, &params);
+        let progress_token = params
+            .get("_meta")
+            .and_then(|meta| meta.get("progressToken"))
+            .cloned();
+        let send = |message: Value| {
+            if let Ok(mut output) = output.try_borrow_mut() {
+                let _ = write_message(&mut *output, &message);
+            }
+        };
+        let progress = Progress {
+            token: progress_token,
+            current: Cell::new(0),
+            send: &send,
+        };
+        let outcome = handle(state, data_dir, &method, &params, &progress);
+        drop(progress);
 
         // 通知（没有 id）不应答。
         let Some(id) = id else {
@@ -93,7 +148,7 @@ fn serve<R: BufRead, W: Write>(
                 "error": {"code": error.code, "message": error.message}
             }),
         };
-        write_message(&mut output, &response)?;
+        write_message(&mut *output.borrow_mut(), &response)?;
     }
     Ok(())
 }
@@ -111,6 +166,7 @@ fn handle(
     data_dir: &Path,
     method: &str,
     params: &Value,
+    progress: &Progress,
 ) -> Result<Value, RpcError> {
     match method {
         "initialize" => Ok(json!({
@@ -123,7 +179,7 @@ fn handle(
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tool_definitions()})),
-        "tools/call" => call_tool(state, data_dir, params),
+        "tools/call" => call_tool(state, data_dir, params, progress),
         "resources/list" => Ok(json!({"resources": resource_definitions()})),
         "resources/read" => read_resource(state, params),
         "notifications/initialized" | "notifications/cancelled" => Ok(Value::Null),
@@ -270,7 +326,12 @@ fn resource_definitions() -> Value {
     ])
 }
 
-fn call_tool(state: &AppState, data_dir: &Path, params: &Value) -> Result<Value, RpcError> {
+fn call_tool(
+    state: &AppState,
+    data_dir: &Path,
+    params: &Value,
+    progress: &Progress,
+) -> Result<Value, RpcError> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -279,7 +340,7 @@ fn call_tool(state: &AppState, data_dir: &Path, params: &Value) -> Result<Value,
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    match run_tool(state, data_dir, name, &arguments) {
+    match run_tool(state, data_dir, name, &arguments, progress) {
         Ok(text) => Ok(json!({
             "content": [{"type": "text", "text": text}],
             "isError": false
@@ -314,6 +375,7 @@ fn run_tool(
     data_dir: &Path,
     name: &str,
     arguments: &Value,
+    progress: &Progress,
 ) -> Result<String, String> {
     match name {
         "projects" => {
@@ -338,6 +400,7 @@ fn run_tool(
         }
         "diagnose" => {
             let project = string_arg(arguments, "project")?;
+            progress.report("采集诊断（HTTP / 容器 / 日志）");
             let connection = state
                 .db
                 .lock()
@@ -350,6 +413,7 @@ fn run_tool(
         }
         "migration_status" => {
             let project = string_arg(arguments, "project")?;
+            progress.report("读取迁移状态");
             let deployment_id = {
                 let connection = state
                     .db
@@ -362,6 +426,7 @@ fn run_tool(
         }
         "migration_plan" => {
             let project = string_arg(arguments, "project")?;
+            progress.report("扫描迁移文件与风险");
             let deployment_id = {
                 let connection = state
                     .db
@@ -374,6 +439,7 @@ fn run_tool(
         }
         "config_status" => {
             let project = string_arg(arguments, "project")?;
+            progress.report("对比本地生成配置与线上文件");
             let deployment_id = {
                 let connection = state
                     .db
@@ -416,6 +482,7 @@ fn run_tool(
                 .lock()
                 .map_err(|error| format!("数据库连接被占用: {error}"))?;
             let deployment_id = resolve_deployment(&connection, &project)?;
+            progress.report("创建计划");
             let plan = crate::plan::create(
                 &connection,
                 crate::plan::PlanInput {
@@ -428,6 +495,9 @@ fn run_tool(
                 },
             )?;
             let token = crate::plan::auto_approve(&connection, &plan, "mcp")?;
+            if token.is_some() {
+                progress.report("自动批准并生成一次性 token");
+            }
             let value = match token {
                 Some(token) => json!({
                     "plan": plan,
@@ -465,7 +535,13 @@ fn run_tool(
         "apply_plan" => {
             let plan_id = string_arg(arguments, "planId")?;
             let approval = string_arg(arguments, "approval")?;
-            let result = crate::plan::apply(state, data_dir, &plan_id, &approval)?;
+            let result = crate::plan::apply_with_progress(
+                state,
+                data_dir,
+                &plan_id,
+                &approval,
+                &|message| progress.report(message),
+            )?;
             pretty(&serde_json::to_value(result).map_err(|error| format!("编码失败: {error}"))?)
         }
         other => Err(format!("未知工具: {other}")),
@@ -550,7 +626,13 @@ mod tests {
     }
 
     fn call(state: &AppState, method: &str, params: Value) -> Result<Value, RpcError> {
-        handle(state, Path::new("C:/tmp/phadmin-data"), method, &params)
+        handle(
+            state,
+            Path::new("C:/tmp/phadmin-data"),
+            method,
+            &params,
+            &Progress::disabled(),
+        )
     }
 
     #[test]
@@ -694,6 +776,23 @@ mod tests {
         let error = call(&state, "resources/read", json!({"uri": "phadmin://nope"}))
             .expect_err("unknown resource");
         assert_eq!(error.code, -32002);
+    }
+
+    #[test]
+    fn emits_progress_notifications_for_tool_calls() {
+        let state = test_state();
+        let input = Cursor::new(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"plan_create\",\"arguments\":{\"project\":\"demo\",\"kind\":\"db.backup\"},\"_meta\":{\"progressToken\":\"p-1\"}}}\n",
+        );
+        let mut output = Vec::new();
+        serve(&state, Path::new("C:/tmp/phadmin-data"), input, &mut output).expect("serve");
+        let text = String::from_utf8(output).expect("utf8");
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.iter().any(|line| {
+            line.contains("\"method\":\"notifications/progress\"")
+                && line.contains("\"progressToken\":\"p-1\"")
+        }));
+        assert!(lines.last().expect("response").contains("\"id\":1"));
     }
 
     #[test]
