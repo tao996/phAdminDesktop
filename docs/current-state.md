@@ -39,7 +39,7 @@
 当前测试基线：
 
 ```text
-cargo test: 107 passed, 4 ignored
+cargo test: 109 passed, 4 ignored
   - ignored: docker compose 实测（PHADMIN_COMPOSE_DIR）
   - ignored: 系统凭据存储实测（cargo test keychain -- --ignored）
   - ignored: 密钥链路实测（cargo test secret_round_trips -- --ignored）
@@ -624,4 +624,13 @@ cargo fmt --check
 - `db.restore` 的备份名由服务层校验（拒绝路径分隔符与非 `.sql` / `.sql.gz` 文件），快照路径写入计划结果；
 - 审批 UI 增加两种计划的步骤说明；
 - 补充 `read_backup_sql` 单测（明文 / gzip / 非法名 / 缺失文件）；
-- 验证：`cargo test` 107 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
+- 验证：`cargo test` 109 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
+
+## 发布记录增强与 release diff（2026-12-09）
+
+- `deploy` 计划成功后，发布记录写入配置指纹（生成目录全部文件的稳定 hash）与 `PHP_IMAGE` 镜像标签；
+- `services/config.rs` 新增 `generated_config_hash` / `generated_env_value`，并对生成目录做稳定排序后计算；
+- `release::previous` 查找同一 deployment 的更早发布；`release diff <release_id> [--against <release_id>]` 输出两个版本的字段差异（status / commit / bundle / config / migration / image / 时间），默认对比上一条；
+- 不同 deployment 的发布记录拒绝对比；
+- vbox3 实测：部署计划生成 `configHash=df3d42cad32718cb`、`imageTag=authus/phalcon:5.23.0`，`release diff` 正确列出这两项变化；
+- 验证：`cargo test` 109 passed（4 ignored）、clippy / fmt 通过。

@@ -69,6 +69,9 @@ src-tauri/target/debug/phadmin-cli.exe
 # 发布记录 / 回滚（latest 表示最近一条发布）
 .\phadmin-cli.cmd release list yihe
 .\phadmin-cli.cmd release show <release_id>
+# 与上一条（或指定 release）对比 commit / 配置指纹 / 镜像
+.\phadmin-cli.cmd release diff <release_id>
+.\phadmin-cli.cmd release diff <release_id> --against <older_release_id>
 .\phadmin-cli.cmd plan create yihe release.rollback --risk high --payload '{"releaseId":"latest"}'
 
 # 给 AI 用的结构化输出

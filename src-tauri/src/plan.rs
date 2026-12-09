@@ -616,7 +616,27 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 }
             }
 
-            let _ = crate::release::record(state, &plan.deployment_id, "deployed");
+            let (config_hash, image_tag) = if with_config {
+                (
+                    services::config::generated_config_hash(data_dir, &plan.deployment_id)
+                        .unwrap_or_default(),
+                    services::config::generated_env_value(
+                        data_dir,
+                        &plan.deployment_id,
+                        "PHP_IMAGE",
+                    )
+                    .unwrap_or_default(),
+                )
+            } else {
+                (String::new(), String::new())
+            };
+            let _ = crate::release::record_details(
+                state,
+                &plan.deployment_id,
+                "deployed",
+                &config_hash,
+                &image_tag,
+            );
             Ok(serde_json::json!({
                 "deploy": outcome,
                 "transcript": transcript,

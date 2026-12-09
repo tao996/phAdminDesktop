@@ -19,9 +19,9 @@
 > - ✅ release 记录：sync / deploy 成功后写入 commit；`release list/show`；`release.rollback` 计划（git reset + 重新部署）。
 > - ✅ 配置生成/上传纳入计划：`services/config.rs` 共享给 GUI、CLI 与计划执行器；`config` 计划上传失败自动回滚本次已覆盖文件；`phadmin-cli config generate|status` 只读本地/线上对照。
 > - ✅ GUI 同步命令收口：bundle/ftp 命令复用 `services::sync`，git 流式执行只保留执行方式，路径与参数由服务层统一计算。
-> - ✅ M2 部分完成：`deploy` 计划包含预检（密钥/域名/目录/磁盘）、配置生成上传、部署步骤、后检（服务运行）与发布记录；部署/后检失败按策略回滚配置（`deployment_policies.policy_json`，`phadmin-cli policy show|set`）。
+> - ✅ M2 部分完成：`deploy` 计划包含预检（密钥/域名/目录/磁盘）、配置生成上传、部署步骤、后检（服务运行）与发布记录；部署/后检失败按策略回滚配置（`deployment_policies.policy_json`，`phadmin-cli policy show|set`）；发布记录写入配置指纹与镜像标签，`release diff` 可对比任意两条记录。
 > - ✅ M3 部分完成：计划支持 `db.backup` / `db.migrate` / `db.restore`（恢复前快照）/ `db.seed`。
-> - ⏳ 下一步：`db status` / `db plan`（迁移版本与风险），以及 release diff / GUI 当前版本展示。
+> - ⏳ 下一步：GUI 当前版本展示，以及 `db status` / `db plan`（迁移版本与风险）。
 
 ---
 

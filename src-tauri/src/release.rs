@@ -164,12 +164,93 @@ pub fn local_head(state: &AppState) -> String {
 
 /// 在同步 / 部署成功后记录一条发布。
 pub fn record(state: &AppState, deployment_id: &str, status: &str) -> Result<Release, String> {
+    record_details(state, deployment_id, status, "", "")
+}
+
+/// 带配置指纹 / 镜像标签的发布记录；空字符串表示未采集。
+pub fn record_details(
+    state: &AppState,
+    deployment_id: &str,
+    status: &str,
+    config_hash: &str,
+    image_tag: &str,
+) -> Result<Release, String> {
     let commit = local_head(state);
     let connection = state
         .db
         .lock()
         .map_err(|error| format!("数据库连接被占用: {error}"))?;
-    create(&connection, deployment_id, &commit, "", "", "", "", status)
+    create(
+        &connection,
+        deployment_id,
+        &commit,
+        "",
+        config_hash,
+        "",
+        image_tag,
+        status,
+    )
+}
+
+/// 同一 deployment 里比 `release` 更早的一条记录。
+pub fn previous(connection: &Connection, release: &Release) -> Result<Option<Release>, String> {
+    connection
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM releases
+                 WHERE deployment_id = ?1
+                   AND (created_at < ?2 OR (created_at = ?2 AND id < ?3))
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT 1"
+            ),
+            params![&release.deployment_id, &release.created_at, &release.id],
+            from_row,
+        )
+        .optional()
+        .map_err(|error| format!("读取发布记录失败: {error}"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseChange {
+    pub field: String,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseDiff {
+    pub from: Release,
+    pub to: Release,
+    pub changes: Vec<ReleaseChange>,
+}
+
+pub fn diff(from: Release, to: Release) -> ReleaseDiff {
+    let mut changes = Vec::new();
+    {
+        let mut push = |field: &str, left: &str, right: &str| {
+            if left != right {
+                changes.push(ReleaseChange {
+                    field: field.to_string(),
+                    from: left.to_string(),
+                    to: right.to_string(),
+                });
+            }
+        };
+        push("status", &from.status, &to.status);
+        push("commitSha", &from.commit_sha, &to.commit_sha);
+        push("bundleHash", &from.bundle_hash, &to.bundle_hash);
+        push("configHash", &from.config_hash, &to.config_hash);
+        push(
+            "migrationVersion",
+            &from.migration_version,
+            &to.migration_version,
+        );
+        push("imageTag", &from.image_tag, &to.image_tag);
+        push("createdAt", &from.created_at, &to.created_at);
+    }
+    ReleaseDiff { from, to, changes }
 }
 
 #[cfg(test)]
@@ -233,6 +314,52 @@ mod tests {
                 .commit_sha,
             "def5678"
         );
+
+        drop(connection);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn finds_previous_release_and_diffs_fields() {
+        let (path, connection) = temp_db();
+        let first = create(
+            &connection,
+            "deploy-1",
+            "abc1234",
+            "",
+            "c1",
+            "",
+            "php:5.23",
+            "deployed",
+        )
+        .expect("first");
+        let second = create(
+            &connection,
+            "deploy-1",
+            "def5678",
+            "",
+            "c2",
+            "",
+            "php:5.23",
+            "deployed",
+        )
+        .expect("second");
+
+        let earlier = previous(&connection, &second)
+            .expect("previous")
+            .expect("some");
+        assert_eq!(earlier.id, first.id);
+
+        let diff = diff(earlier, second);
+        assert!(diff.changes.iter().any(|change| change.field == "commitSha"
+            && change.from == "abc1234"
+            && change.to == "def5678"));
+        assert!(
+            diff.changes
+                .iter()
+                .any(|change| change.field == "configHash")
+        );
+        assert!(!diff.changes.iter().any(|change| change.field == "imageTag"));
 
         drop(connection);
         let _ = std::fs::remove_file(path);

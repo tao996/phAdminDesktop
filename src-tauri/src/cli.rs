@@ -25,6 +25,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli policy set <项目> --rollback-config true|false
   phadmin-cli release list <项目> [--limit N]
   phadmin-cli release show <release_id>
+  phadmin-cli release diff <release_id> [--against <release_id>]
   phadmin-cli diagnose <项目或部署ID> [--format markdown|json] [--output 文件]
   phadmin-cli error <项目或部署ID>     diagnose 的别名
   phadmin-cli logs <项目> [--source app|php|nginx|nginx-error]
@@ -462,7 +463,8 @@ fn run_apply(args: &[String]) -> Result<(), String> {
 fn run_release(args: &[String]) -> Result<(), String> {
     let usage = "用法:
   phadmin-cli release list <项目> [--limit N]
-  phadmin-cli release show <release_id>";
+  phadmin-cli release show <release_id>
+  phadmin-cli release diff <release_id> [--against <release_id>]";
     let action = args
         .first()
         .map(String::as_str)
@@ -503,6 +505,37 @@ fn run_release(args: &[String]) -> Result<(), String> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&release)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        "diff" => {
+            let release_id = args.get(1).ok_or_else(|| usage.to_string())?;
+            let mut against: Option<String> = None;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--against" => {
+                        index += 1;
+                        against = Some(args.get(index).ok_or("--against 需要 release_id")?.clone());
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let to = crate::release::get(&connection, release_id)?;
+            let from = match against {
+                Some(id) => crate::release::get(&connection, &id)?,
+                None => crate::release::previous(&connection, &to)?
+                    .ok_or_else(|| "没有更早的发布记录可对比；可用 --against 指定".to_string())?,
+            };
+            if from.deployment_id != to.deployment_id {
+                return Err("两个发布记录不属于同一部署".to_string());
+            }
+            let diff = crate::release::diff(from, to);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&diff)
                     .map_err(|error| format!("输出失败: {error}"))?
             );
             Ok(())

@@ -715,6 +715,55 @@ pub fn remote_config_status(
     Ok(statuses)
 }
 
+/// 生成目录内容的稳定指纹，用于发布记录。
+pub fn generated_config_hash(data_dir: &Path, deployment_id: &str) -> Result<String, String> {
+    let directory = generated_dir(data_dir, deployment_id);
+    if !directory.is_dir() {
+        return Ok(String::new());
+    }
+    let mut files = Vec::new();
+    collect_files(&directory, &mut files)?;
+    files.sort();
+    let mut content = String::new();
+    for path in files {
+        let relative = path
+            .strip_prefix(&directory)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let value = fs::read_to_string(&path)
+            .map_err(|error| format!("读取 {} 失败: {error}", path.display()))?;
+        content.push_str(&relative);
+        content.push('\0');
+        content.push_str(&value);
+        content.push('\0');
+    }
+    Ok(crate::hash::fingerprint(&content))
+}
+
+fn collect_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(directory).map_err(|error| format!("读取生成目录失败: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("读取生成文件失败: {error}"))?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(&path, files)?;
+        } else if path.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// 读取生成目录里 `.env` 的值（只读，用于发布记录等）。
+pub fn generated_env_value(data_dir: &Path, deployment_id: &str, key: &str) -> Option<String> {
+    let content = fs::read_to_string(generated_dir(data_dir, deployment_id).join(".env")).ok()?;
+    content.lines().find_map(|line| {
+        let (name, value) = line.trim().split_once('=')?;
+        (name.trim() == key).then(|| value.trim().to_string())
+    })
+}
+
 /// 从项目仓库的示例文件补齐运行配置，并创建日志 / 存储目录。
 pub fn prepare_runtime_assets(state: &AppState, deployment_id: &str) -> Result<String, String> {
     let target = {
@@ -1023,6 +1072,33 @@ mod tests {
             fs::read_to_string(remote.join(".env")).expect("restored env"),
             original_env
         );
+
+        let _ = fs::remove_dir_all(data_dir);
+        let _ = fs::remove_dir_all(remote);
+    }
+
+    #[test]
+    fn config_hash_changes_with_generated_content() {
+        let data_dir = temp_test_dir("hash-data");
+        let remote = temp_test_dir("hash-remote");
+        let state = test_state(&remote);
+        write_generated_config(&state, &data_dir, "deploy-1").expect("generate");
+        let first = generated_config_hash(&data_dir, "deploy-1").expect("hash");
+        assert_eq!(first.len(), 16);
+        assert_eq!(
+            generated_env_value(&data_dir, "deploy-1", "PHP_IMAGE").as_deref(),
+            Some("authus/phalcon:5.23.0")
+        );
+        assert_eq!(generated_env_value(&data_dir, "deploy-1", "MISSING"), None);
+
+        {
+            let connection = state.db.lock().expect("db");
+            crate::db::save_deployment_file(&connection, "deploy-1", ".env", "APP_NAME=override\n")
+                .expect("override");
+        }
+        write_generated_config(&state, &data_dir, "deploy-1").expect("regenerate");
+        let second = generated_config_hash(&data_dir, "deploy-1").expect("hash");
+        assert_ne!(first, second);
 
         let _ = fs::remove_dir_all(data_dir);
         let _ = fs::remove_dir_all(remote);
