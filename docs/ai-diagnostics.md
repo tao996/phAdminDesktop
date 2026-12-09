@@ -45,6 +45,9 @@ src-tauri/target/debug/phadmin-cli.exe
 # 同步代码（items 为空表示全部同步项）
 .\phadmin-cli.cmd plan create yihe sync --risk medium
 .\phadmin-cli.cmd plan create yihe sync --risk medium --payload '{"items":["sync-item-id"]}'
+# 启动 / 更新容器、重载 nginx、重启 php、健康检查
+.\phadmin-cli.cmd plan create yihe deploy --risk medium
+.\phadmin-cli.cmd plan create yihe deploy --risk medium --payload '{"restartPhp":false}'
 .\phadmin-cli.cmd plan list --status pending
 .\phadmin-cli.cmd plan show <plan_id>
 .\phadmin-cli.cmd apply <plan_id> --approval <token>

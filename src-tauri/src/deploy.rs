@@ -60,7 +60,7 @@ fn next_deploy_id() -> String {
     )
 }
 
-fn build_plan(restart_php: bool, nginx_port: i64) -> Vec<DeployStep> {
+pub(crate) fn build_plan(restart_php: bool, nginx_port: i64) -> Vec<DeployStep> {
     let mut steps = Vec::new();
     steps.push(DeployStep {
         key: "compose-up".to_string(),

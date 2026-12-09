@@ -62,6 +62,40 @@ function planSteps(plan: PlanRecord): string[] {
   if (plan.kind === "db.backup") {
     return ["mysqldump → gzip → 本地 backups/<deployment>/<时间戳>.sql.gz"];
   }
+  if (plan.kind === "sync") {
+    let items: string[] = [];
+    try {
+      const payload = JSON.parse(plan.payloadJson) as { items?: unknown };
+      if (Array.isArray(payload.items)) {
+        items = payload.items.filter((item): item is string => typeof item === "string");
+      }
+    } catch {
+      // payload 不是 JSON 时按全部同步项展示
+    }
+    return [
+      items.length > 0
+        ? `1. 按顺序同步指定项：${items.join(", ")}`
+        : "1. 按 sort 顺序同步全部同步项",
+      "2. git pull / git bundle / scp，任一项失败即中止",
+      "3. 每项写入 runs 记录",
+    ];
+  }
+  if (plan.kind === "deploy") {
+    let restartPhp = true;
+    try {
+      const payload = JSON.parse(plan.payloadJson) as { restartPhp?: unknown };
+      if (typeof payload.restartPhp === "boolean") restartPhp = payload.restartPhp;
+    } catch {
+      // 默认重启 php
+    }
+    return [
+      "1. 确保项目 Docker 网络存在",
+      "2. docker compose up -d",
+      "3. 容器内 nginx -s reload",
+      restartPhp ? "4. docker compose restart php" : "4. 不重启 php",
+      "5. 健康检查（curl 127.0.0.1:<nginx_port>）",
+    ];
+  }
   return [`payload: ${plan.payloadJson}`];
 }
 

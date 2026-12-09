@@ -449,6 +449,15 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 .unwrap_or_default();
             services::sync::sync_items(state, data_dir, &plan.deployment_id, &item_ids)
         }
+        "deploy" => {
+            let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
+            let restart_php = payload
+                .get("restartPhp")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let outcome = services::deploy::run(state, data_dir, &plan.deployment_id, restart_php)?;
+            serde_json::to_string(&outcome).map_err(|error| format!("结果编码失败: {error}"))
+        }
         other => Err(format!("暂不支持的计划类型: {other}")),
     }
 }

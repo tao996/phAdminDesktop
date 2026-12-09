@@ -12,7 +12,7 @@
 >   共享 service 层（`services/containers.rs`、`services/database.rs`）、
 >   `phadmin-cli schema|db backups|db backup`；
 > - ✅ M1 部分完成：`plan.rs`（创建/列表/审批/一次性消费/完成/拒绝）、
->   `phadmin-cli plan create|list|show`、`phadmin-cli apply`（支持 `db.backup` / `db.migrate` / `sync`）、
+>   `phadmin-cli plan create|list|show`、`phadmin-cli apply`（支持 `db.backup` / `db.migrate` / `sync` / `deploy`）、
 >   Tauri 审批命令 `list_pending_plans` / `approve_plan` / `reject_plan` / `apply_plan`、
 >   命令面板「AI 操作审批」UI（批准生成一次性 token、可复制命令、可在桌面端直接执行）；
 > - ✅ 执行前先拿跨进程 deployment 锁，再消费审批；锁冲突不会烧掉 token；

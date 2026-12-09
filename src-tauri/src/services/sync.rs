@@ -190,7 +190,7 @@ impl Drop for ItemLock<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_run(
+pub(crate) fn record_run(
     state: &AppState,
     data_dir: &Path,
     deployment_id: &str,

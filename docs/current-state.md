@@ -568,3 +568,10 @@ cargo fmt --check
 - `plan::apply` 先获取跨进程 deployment 锁再消费审批，锁冲突不消耗 token，执行结束释放；
 - GUI 的 git 流式同步暂未合并到服务层（后续收口）；
 - 验证：`cargo test --lib` 95 passed；clippy / fmt 通过。
+
+## 部署计划（2026-12-09）
+
+- `deploy` 计划类型：payload `{"restartPhp":bool}`，执行 `docker compose up -d`、容器内 nginx reload、可选 php restart、健康检查；
+- 复用 `deploy::build_plan`，无界面执行，并写 `deploy_runs` / `runs` / `deployments` 状态；
+- `sync::record_run` 提升为服务层共用；
+- vbox3 实测：计划成功，4 个步骤全部通过，健康检查返回首页 HTML（HTTP 200）。
