@@ -4733,6 +4733,52 @@ select:focus-visible,
   margin-bottom: 14px;
 }
 
+.migration-card {
+  margin-bottom: 14px;
+}
+
+.migration-summary {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.migration-summary strong {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.migration-table-wrap {
+  overflow-x: auto;
+}
+
+.migration-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.migration-table th,
+.migration-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.migration-table th {
+  color: var(--faint);
+  font-weight: 500;
+}
+
+.migration-table td {
+  color: var(--text);
+}
+
+.migration-table td.pending {
+  color: #f6b94a;
+}
+
 .files-view pre {
   flex: 1;
   margin: 0;

@@ -131,6 +131,14 @@ fn backup_dir(context: &DeploymentContext) -> String {
 }
 
 #[tauri::command]
+pub fn migration_status(
+    state: State<'_, AppState>,
+    deployment_id: String,
+) -> Result<crate::services::database::MigrationStatus, String> {
+    crate::services::database::migration_status(state.inner(), &deployment_id)
+}
+
+#[tauri::command]
 pub fn migrate_database(
     state: State<'_, AppState>,
     deployment_id: String,

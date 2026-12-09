@@ -8,6 +8,7 @@ import {
   latestRelease,
   listRuns,
   loadDeploymentConfig,
+  migrationStatus,
   previewDeployPlan,
   previewProjectFiles,
   saveProjectFile,
@@ -30,6 +31,7 @@ import {
   type DeployStep,
   type BackupEntry,
   type EnvironmentReport,
+  type MigrationStatus,
   type PreviewFile,
   type ReleaseRecord,
   type RunRecord,
@@ -1433,6 +1435,91 @@ export function NginxPanel({
   );
 }
 
+function MigrationStatusCard({ project }: { project: Project }) {
+  const [status, setStatus] = useState<MigrationStatus | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setStatus(null);
+    setError(null);
+  }, [project.id]);
+
+  const load = () => {
+    if (!canUseTauri()) {
+      setError("迁移状态只在 Tauri 窗口中可用。");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    void migrationStatus(project.id)
+      .then(setStatus)
+      .catch((reason: unknown) =>
+        setError(reason instanceof Error ? reason.message : String(reason)),
+      )
+      .finally(() => setLoading(false));
+  };
+
+  return (
+    <section className="card migration-card">
+      <div className="card-heading">
+        <div>
+          <span className="section-kicker">Migration</span>
+          <h3>迁移状态</h3>
+        </div>
+        <button
+          type="button"
+          className="button secondary small"
+          disabled={loading}
+          title="读取服务器上各模块的 migration-version 与待执行版本，不会修改任何文件"
+          onClick={load}
+        >
+          <Icon name="refresh" size={12} />
+          {loading ? "检查中…" : "检查迁移状态"}
+        </button>
+      </div>
+      {error && <div className="empty-inline error">{error}</div>}
+      {!error && !status && !loading && (
+        <div className="empty-inline">
+          读取各模块的已执行版本与待执行版本；只读，不会修改服务器。
+        </div>
+      )}
+      {status && (
+        <>
+          <div className="migration-summary">
+            待执行版本合计：<strong>{status.pendingTotal}</strong>
+            {status.pendingTotal === 0 && "（已是最新）"}
+          </div>
+          <div className="migration-table-wrap">
+            <table className="migration-table">
+              <thead>
+                <tr>
+                  <th>scope</th>
+                  <th>当前</th>
+                  <th>可用</th>
+                  <th>待执行</th>
+                </tr>
+              </thead>
+              <tbody>
+                {status.scopes.map((scope) => (
+                  <tr key={scope.scope}>
+                    <td>{scope.scope}</td>
+                    <td>{scope.current || "–"}</td>
+                    <td>{scope.available.join(", ") || "–"}</td>
+                    <td className={scope.pending.length > 0 ? "pending" : ""}>
+                      {scope.pending.join(", ") || "–"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 interface DatabaseProps extends PanelCommonProps {
   onNativeBackup: () => void;
   onListNativeBackups: () => Promise<BackupEntry[]>;
@@ -1538,6 +1625,8 @@ export function DatabasePanel({
       </div>
 
       {backupNotice && <div className="database-notice">{backupNotice}</div>}
+
+      <MigrationStatusCard project={project} />
 
       <div className="two-column wide-left">
         <section className="card">

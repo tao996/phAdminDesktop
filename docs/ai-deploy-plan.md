@@ -20,8 +20,8 @@
 > - ✅ 配置生成/上传纳入计划：`services/config.rs` 共享给 GUI、CLI 与计划执行器；`config` 计划上传失败自动回滚本次已覆盖文件；`phadmin-cli config generate|status` 只读本地/线上对照。
 > - ✅ GUI 同步命令收口：bundle/ftp 命令复用 `services::sync`，git 流式执行只保留执行方式，路径与参数由服务层统一计算。
 > - ✅ M2 部分完成：`deploy` 计划包含预检（密钥/域名/目录/磁盘）、配置生成上传、部署步骤、后检（服务运行）与发布记录；部署/后检失败按策略回滚配置（`deployment_policies.policy_json`，`phadmin-cli policy show|set`）；发布记录写入配置指纹与镜像标签，`release diff` 可对比任意两条记录；概览页展示当前版本。
-> - ✅ M3 部分完成：计划支持 `db.backup` / `db.migrate` / `db.restore`（恢复前快照）/ `db.seed` / `db.push`；`db status`（迁移版本/待执行）、`db plan`（文件清单/高风险写法）、`db pull`（只读导出 + 脱敏）、`db push-plan`（checksum + 表白名单）已接入 CLI。
-> - ⏳ 下一步：GUI 数据库面板展示迁移状态，以及 `db pull` 结果的本地库导入 / `db push` 的成功路径回归。
+> - ✅ M3 部分完成：计划支持 `db.backup` / `db.migrate` / `db.restore`（恢复前快照）/ `db.seed` / `db.push`；`db status`（迁移版本/待执行）、`db plan`（文件清单/高风险写法）、`db pull`（只读导出 + 脱敏）、`db push-plan`（checksum + 表白名单）已接入 CLI；GUI 数据库面板可查看迁移状态。
+> - ⏳ 下一步：`db pull` 结果的本地库导入 / `db push` 的成功路径回归。
 
 ---
 

@@ -676,3 +676,9 @@ cargo fmt --check
   - pull `tao_system_user`：1 行，password/email/phone 等列脱敏，非字符串列输出 0；
   - push 同一行：因主键重复失败，事务回滚，表仍是 1 行，计划状态 `failed`；
 - 验证：`cargo test` 119 passed（4 ignored）、clippy / fmt 通过。
+
+## GUI 迁移状态（2026-12-09）
+
+- 数据库面板新增「迁移状态」卡片：点击「检查迁移状态」读取各 scope 的当前 / 可用 / 待执行版本，表格展示并高亮待执行项；
+- 后端命令 `migration_status` 复用 `services::database::migration_status`（只读，不改服务器）；
+- 验证：`cargo test` 119 passed（4 ignored）、clippy / fmt / typecheck / build 通过。

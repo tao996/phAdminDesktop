@@ -155,6 +155,7 @@ pub fn run() {
             database::list_database_backups,
             database::restore_database_backup,
             db_ops::migrate_database,
+            db_ops::migration_status,
             db_ops::seed_database,
             db_ops::open_seed_directory,
             db_ops::install_backup_cron,

@@ -831,6 +831,27 @@ export async function migrateDatabase(deploymentId: string): Promise<string> {
   return invoke<string>("migrate_database", { deploymentId });
 }
 
+export interface MigrationScopeStatus {
+  scope: string;
+  path: string;
+  current: string;
+  available: string[];
+  pending: string[];
+}
+
+export interface MigrationStatus {
+  deploymentId: string;
+  target: string;
+  scopes: MigrationScopeStatus[];
+  pendingTotal: number;
+}
+
+export async function migrationStatus(
+  deploymentId: string,
+): Promise<MigrationStatus> {
+  return invoke<MigrationStatus>("migration_status", { deploymentId });
+}
+
 export async function seedDatabase(deploymentId: string): Promise<string> {
   return invoke<string>("seed_database", { deploymentId });
 }
