@@ -15,6 +15,8 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli schema
   phadmin-cli db backups <项目>
   phadmin-cli db backup <项目>
+  phadmin-cli db status <项目>
+  phadmin-cli db plan <项目>
   phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high]
   phadmin-cli plan list [--status 状态] [--limit N]
   phadmin-cli plan show <plan_id>
@@ -38,6 +40,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   - config generate 只写本地生成目录；config status 对比线上文件，不修改
   - config 计划的 payload 可写 {"backup":false} 关闭上传前备份
   - policy set 只改本地 SQLite；部署失败默认回滚本次配置
+  - db status / db plan 只读：迁移版本、待执行文件与高风险写法提示
   - 日志在输出前会脱敏 password/token/secret 等字段
   - 规则只分析最近 120 分钟日志
   - 可用 PHADMIN_DB 环境变量指定数据库路径
@@ -178,7 +181,7 @@ fn open_cli_write_state() -> Result<AppState, String> {
 }
 
 fn run_db(args: &[String]) -> Result<(), String> {
-    let usage = "用法: phadmin-cli db backups|backup <项目>";
+    let usage = "用法: phadmin-cli db backups|backup|status|plan <项目>";
     let action = args
         .first()
         .map(String::as_str)
@@ -187,10 +190,14 @@ fn run_db(args: &[String]) -> Result<(), String> {
         .get(1)
         .map(String::as_str)
         .ok_or_else(|| usage.to_string())?;
+    let deployment_id = {
+        let connection = open_cli_read_connection()?;
+        resolve_project(&connection, target)?
+    };
     let data_dir = app_data_dir()?;
     match action {
         "backups" => {
-            let entries = services::database::list_backups(&data_dir, target)?;
+            let entries = services::database::list_backups(&data_dir, &deployment_id)?;
             if entries.is_empty() {
                 println!("暂无备份");
             }
@@ -201,8 +208,49 @@ fn run_db(args: &[String]) -> Result<(), String> {
         }
         "backup" => {
             let state = open_cli_state()?;
-            let result = services::database::backup(&state, &data_dir, target)?;
+            let result = services::database::backup(&state, &data_dir, &deployment_id)?;
             println!("{}\t{}", result.path, result.bytes);
+            Ok(())
+        }
+        "status" => {
+            let state = open_cli_state()?;
+            let status = services::database::migration_status(&state, &deployment_id)?;
+            println!(
+                "部署\t{}\n目标\t{}\nscope\t当前版本\t可用版本\t待执行",
+                status.deployment_id, status.target
+            );
+            for scope in &status.scopes {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    scope.scope,
+                    if scope.current.is_empty() {
+                        "-"
+                    } else {
+                        &scope.current
+                    },
+                    if scope.available.is_empty() {
+                        "-".to_string()
+                    } else {
+                        scope.available.join(",")
+                    },
+                    if scope.pending.is_empty() {
+                        "-".to_string()
+                    } else {
+                        scope.pending.join(",")
+                    }
+                );
+            }
+            println!("待执行版本合计: {}", status.pending_total);
+            Ok(())
+        }
+        "plan" => {
+            let state = open_cli_state()?;
+            let plan = services::database::migration_plan(&state, &deployment_id)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&plan)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
             Ok(())
         }
         other => Err(format!("未知 db 操作: {other}\n{usage}")),

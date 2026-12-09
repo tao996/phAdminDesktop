@@ -34,6 +34,54 @@ pub struct RestoreResult {
     pub bytes: usize,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationScopeStatus {
+    pub scope: String,
+    pub path: String,
+    pub current: String,
+    pub available: Vec<String>,
+    pub pending: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationStatus {
+    pub deployment_id: String,
+    pub target: String,
+    pub scopes: Vec<MigrationScopeStatus>,
+    pub pending_total: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationRisk {
+    pub file: String,
+    pub line: u32,
+    pub level: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationVersionPlan {
+    pub scope: String,
+    pub version: String,
+    pub files: Vec<String>,
+    pub risks: Vec<MigrationRisk>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationPlan {
+    pub deployment_id: String,
+    pub pending_total: usize,
+    pub versions: Vec<MigrationVersionPlan>,
+}
+
+/// 迁移文件里的高风险写法；只做提示，不替代人工审查。
+const RISK_PATTERN: &str = "DROP TABLE|TRUNCATE|dropTable|dropColumn|dropIndex|->drop\\(|addIndex|addColumn|modifyColumn|alterColumn|execute\\(|ALTER TABLE|DELETE FROM|UNIQUE";
+
 pub fn backup_directory(data_dir: &Path, deployment_id: &str) -> Result<PathBuf, String> {
     let directory = data_dir.join("backups").join(deployment_id);
     fs::create_dir_all(&directory).map_err(|error| format!("创建备份目录失败: {error}"))?;
@@ -327,6 +375,356 @@ pub fn seed(state: &AppState, data_dir: &Path, deployment_id: &str) -> Result<St
     Ok(transcript)
 }
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// 版本号按数字段比较：1.0.10 > 1.0.9。
+pub fn version_key(version: &str) -> Vec<u64> {
+    version
+        .trim()
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+fn sort_versions(versions: &mut [String]) {
+    versions.sort_by_key(|version| version_key(version));
+}
+
+fn pending_versions(available: &[String], current: &str) -> Vec<String> {
+    let current = version_key(current);
+    available
+        .iter()
+        .filter(|version| version_key(version) > current)
+        .cloned()
+        .collect()
+}
+
+fn parse_scope_line(line: &str) -> Option<MigrationScopeStatus> {
+    let mut parts = line.split('|');
+    if parts.next()? != "SCOPE" {
+        return None;
+    }
+    let scope = parts.next()?.trim();
+    if scope.is_empty() {
+        return None;
+    }
+    let current = parts.next().unwrap_or("").trim().to_string();
+    let mut available: Vec<String> = parts
+        .next()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect();
+    sort_versions(&mut available);
+    let pending = pending_versions(&available, &current);
+    Some(MigrationScopeStatus {
+        scope: scope.to_string(),
+        path: String::new(),
+        current,
+        available,
+        pending,
+    })
+}
+
+fn local_scopes(root: &Path) -> Result<Vec<MigrationScopeStatus>, String> {
+    let mut scopes = Vec::new();
+    for (kind, base) in [
+        ("module", root.join("src/App/Modules")),
+        ("project", root.join("src/App/Projects")),
+    ] {
+        let Ok(entries) = fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let directory = entry.path().join("data/migration");
+            if !directory.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let current = fs::read_to_string(directory.join(".phalcon/migration-version"))
+                .map(|value| value.trim().to_string())
+                .unwrap_or_default();
+            let mut available = Vec::new();
+            for version_entry in
+                fs::read_dir(&directory).map_err(|error| format!("读取迁移目录失败: {error}"))?
+            {
+                let version_entry =
+                    version_entry.map_err(|error| format!("读取迁移版本失败: {error}"))?;
+                if !version_entry.path().is_dir() {
+                    continue;
+                }
+                let version = version_entry.file_name().to_string_lossy().to_string();
+                if version.split('.').all(|part| part.parse::<u64>().is_ok()) {
+                    available.push(version);
+                }
+            }
+            sort_versions(&mut available);
+            let pending = pending_versions(&available, &current);
+            scopes.push(MigrationScopeStatus {
+                scope: format!("{kind}:{name}"),
+                path: directory.to_string_lossy().to_string(),
+                current,
+                available,
+                pending,
+            });
+        }
+    }
+    scopes.sort_by(|left, right| left.scope.cmp(&right.scope));
+    Ok(scopes)
+}
+
+fn remote_scope_script(root: &str) -> String {
+    format!(
+        r#"root={root}
+for base in "$root"/src/App/Modules/*/data/migration "$root"/src/App/Projects/*/data/migration; do
+  [ -d "$base" ] || continue
+  case "$base" in
+    */Modules/*) kind=module ;;
+    *) kind=project ;;
+  esac
+  rest=${{base#"$root"/src/App/}}
+  name=$(echo "$rest" | cut -d/ -f2)
+  current=""
+  [ -f "$base/.phalcon/migration-version" ] && current=$(tr -d '\r\n' < "$base/.phalcon/migration-version")
+  versions=$(find "$base" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -E '^[0-9]+(\.[0-9]+)*$' | sort -V | paste -sd, -)
+  echo "SCOPE|$kind:$name|$current|$versions"
+done
+"#,
+        root = shell_quote(root)
+    )
+}
+
+fn status_for(
+    context: &crate::deploy_context::DeploymentContext,
+) -> Result<Vec<MigrationScopeStatus>, String> {
+    if context.target.kind == "filesystem" {
+        return local_scopes(Path::new(&context.remote_path));
+    }
+    let script = remote_scope_script(&context.remote_path);
+    let (success, output) =
+        runner::capture_target_command(&context.target, "sh", &["-lc".to_string(), script])?;
+    if !success {
+        return Err(format!("读取迁移状态失败: {}", output.trim()));
+    }
+    let mut scopes: Vec<MigrationScopeStatus> =
+        output.lines().filter_map(parse_scope_line).collect();
+    scopes.sort_by(|left, right| left.scope.cmp(&right.scope));
+    Ok(scopes)
+}
+
+/// 各迁移 scope 的文件版本、已执行版本与待执行版本。
+pub fn migration_status(state: &AppState, deployment_id: &str) -> Result<MigrationStatus, String> {
+    let context = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        crate::deploy_context::load(&connection, deployment_id)?
+    };
+    let scopes = status_for(&context)?;
+    let pending_total = scopes.iter().map(|scope| scope.pending.len()).sum();
+    Ok(MigrationStatus {
+        deployment_id: deployment_id.to_string(),
+        target: context.target.kind.clone(),
+        scopes,
+        pending_total,
+    })
+}
+
+fn classify_risk(text: &str) -> &'static str {
+    let lower = text.to_ascii_lowercase();
+    if [
+        "drop table",
+        "truncate",
+        "delete from",
+        "droptable",
+        "dropcolumn",
+        "dropindex",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
+    {
+        "high"
+    } else if [
+        "alter table",
+        "unique",
+        "addindex",
+        "addcolumn",
+        "modifycolumn",
+        "altercolumn",
+        "execute(",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
+    {
+        "medium"
+    } else {
+        "info"
+    }
+}
+
+const RISK_NEEDLES: &[&str] = &[
+    "drop table",
+    "truncate",
+    "droptable",
+    "dropcolumn",
+    "dropindex",
+    "->drop(",
+    "addindex",
+    "addcolumn",
+    "modifycolumn",
+    "altercolumn",
+    "execute(",
+    "alter table",
+    "delete from",
+    "unique",
+];
+
+fn line_is_risky(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    RISK_NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
+fn scope_base(root: &str, scope: &str) -> Result<String, String> {
+    let (kind, name) = scope
+        .split_once(':')
+        .ok_or_else(|| format!("非法 scope: {scope}"))?;
+    let base = match kind {
+        "module" => format!(
+            "{}/src/App/Modules/{name}/data/migration",
+            root.trim_end_matches(['/', '\\'])
+        ),
+        "project" => format!(
+            "{}/src/App/Projects/{name}/data/migration",
+            root.trim_end_matches(['/', '\\'])
+        ),
+        other => return Err(format!("未知 scope 类型: {other}")),
+    };
+    Ok(base)
+}
+
+fn local_version_plan(
+    root: &Path,
+    scope: &str,
+    version: &str,
+) -> Result<MigrationVersionPlan, String> {
+    let directory = PathBuf::from(scope_base(&root.to_string_lossy(), scope)?).join(version);
+    let mut files = Vec::new();
+    let mut risks = Vec::new();
+    for entry in fs::read_dir(&directory).map_err(|error| format!("读取迁移目录失败: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("读取迁移文件失败: {error}"))?;
+        if !entry.path().is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        files.push(name.clone());
+        let content = fs::read_to_string(entry.path()).unwrap_or_default();
+        for (index, line) in content.lines().enumerate() {
+            if line_is_risky(line) {
+                risks.push(MigrationRisk {
+                    file: name.clone(),
+                    line: (index + 1) as u32,
+                    level: classify_risk(line).to_string(),
+                    text: line.trim().chars().take(200).collect(),
+                });
+            }
+        }
+    }
+    files.sort();
+    Ok(MigrationVersionPlan {
+        scope: scope.to_string(),
+        version: version.to_string(),
+        files,
+        risks,
+    })
+}
+
+fn remote_version_plan(
+    target: &runner::Target,
+    root: &str,
+    scope: &str,
+    version: &str,
+) -> Result<MigrationVersionPlan, String> {
+    let directory = format!("{}/{version}", scope_base(root, scope)?);
+    let script = format!(
+        r#"dir={dir}
+for f in "$dir"/*; do
+  [ -f "$f" ] || continue
+  echo "FILE|$(basename "$f")"
+done
+grep -nHE '{pattern}' "$dir"/* 2>/dev/null | head -80 | sed 's/^/RISK|/'
+"#,
+        dir = shell_quote(&directory),
+        pattern = RISK_PATTERN
+    );
+    let (success, output) =
+        runner::capture_target_command(target, "sh", &["-lc".to_string(), script])?;
+    if !success {
+        return Err(format!("读取迁移文件失败: {}", output.trim()));
+    }
+
+    let mut files = Vec::new();
+    let mut risks = Vec::new();
+    for line in output.lines() {
+        if let Some(name) = line.strip_prefix("FILE|") {
+            files.push(name.to_string());
+        } else if let Some(body) = line.strip_prefix("RISK|") {
+            let mut parts = body.splitn(3, ':');
+            let file = parts.next().unwrap_or("");
+            let line_number = parts
+                .next()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            let text = parts.next().unwrap_or("").trim();
+            risks.push(MigrationRisk {
+                file: file.rsplit('/').next().unwrap_or(file).to_string(),
+                line: line_number,
+                level: classify_risk(text).to_string(),
+                text: text.chars().take(200).collect(),
+            });
+        }
+    }
+    files.sort();
+    Ok(MigrationVersionPlan {
+        scope: scope.to_string(),
+        version: version.to_string(),
+        files,
+        risks,
+    })
+}
+
+/// 待执行迁移的文件清单与高风险写法提示。
+pub fn migration_plan(state: &AppState, deployment_id: &str) -> Result<MigrationPlan, String> {
+    let context = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        crate::deploy_context::load(&connection, deployment_id)?
+    };
+    let scopes = status_for(&context)?;
+    let mut versions = Vec::new();
+    for scope in &scopes {
+        for version in &scope.pending {
+            versions.push(if context.target.kind == "filesystem" {
+                local_version_plan(Path::new(&context.remote_path), &scope.scope, version)?
+            } else {
+                remote_version_plan(&context.target, &context.remote_path, &scope.scope, version)?
+            });
+        }
+    }
+    Ok(MigrationPlan {
+        deployment_id: deployment_id.to_string(),
+        pending_total: versions.len(),
+        versions,
+    })
+}
+
 fn migration_args(module: Option<&str>) -> Result<Vec<String>, String> {
     let mut args = [
         "compose",
@@ -357,6 +755,10 @@ fn migration_args(module: Option<&str>) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Arc, Mutex};
+
+    use crate::secrets::MemoryStore;
 
     #[test]
     fn builds_migration_args_with_optional_module() {
@@ -419,5 +821,87 @@ mod tests {
         assert!(read_backup_sql(&directory, "missing.sql").is_err());
 
         fs::remove_dir_all(directory).expect("cleanup");
+    }
+
+    #[test]
+    fn sorts_versions_numerically() {
+        assert!(version_key("1.0.10") > version_key("1.0.9"));
+        let status =
+            parse_scope_line("SCOPE|module:tao|1.0.0|1.0.10,1.0.1,1.0.0").expect("scope line");
+        assert_eq!(status.available, vec!["1.0.0", "1.0.1", "1.0.10"]);
+        assert_eq!(status.pending, vec!["1.0.1", "1.0.10"]);
+        assert!(parse_scope_line("noise").is_none());
+        assert!(parse_scope_line("SCOPE||1.0.0|1.0.1").is_none());
+    }
+
+    fn migration_state(root: &Path) -> AppState {
+        let connection = rusqlite::Connection::open_in_memory().expect("memory db");
+        crate::db::migrate(&connection).expect("migrate");
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO servers (id, name, host, environment, status, latency, kind, port, username)
+                    VALUES ('s1', 's1', '', 'test', 'running', '0', 'filesystem', 0, '');
+                 INSERT INTO projects (id, name, title) VALUES ('p1', 'demo', 'demo');
+                 INSERT INTO deployments (id, server_id, project_id, remote_path)
+                    VALUES ('deploy-1', 's1', 'p1', '{}');",
+                root.to_string_lossy().replace('\'', "''")
+            ))
+            .expect("fixture");
+        AppState {
+            db: Mutex::new(connection),
+            runs: Mutex::new(HashMap::new()),
+            canceled: Mutex::new(HashSet::new()),
+            syncs: Mutex::new(HashSet::new()),
+            secrets: Arc::new(MemoryStore::default()),
+            tunnels: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[test]
+    fn migration_status_and_plan_scan_local_versions() {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("phadmin-migration-{millis}"));
+        let migration = root.join("src/App/Modules/tao/data/migration");
+        fs::create_dir_all(migration.join(".phalcon")).expect("dirs");
+        fs::write(migration.join(".phalcon/migration-version"), "1.0.0").expect("version");
+        for version in ["1.0.0", "1.0.1", "1.0.10"] {
+            fs::create_dir_all(migration.join(version)).expect("version dir");
+        }
+        fs::write(
+            migration.join("1.0.1/tao_demo.php"),
+            "<?php\n$this->table('x');\n$sql = 'DROP TABLE x';\n$index = 'addIndex';\n",
+        )
+        .expect("migration file");
+        fs::write(
+            migration.join("1.0.10/tao_page.php"),
+            "<?php\n// ALTER TABLE tao_page\n",
+        )
+        .expect("migration file");
+
+        let state = migration_state(&root);
+        let status = migration_status(&state, "deploy-1").expect("status");
+        assert_eq!(status.scopes.len(), 1);
+        assert_eq!(status.scopes[0].current, "1.0.0");
+        assert_eq!(status.scopes[0].pending, vec!["1.0.1", "1.0.10"]);
+        assert_eq!(status.pending_total, 2);
+
+        let plan = migration_plan(&state, "deploy-1").expect("plan");
+        assert_eq!(plan.pending_total, 2);
+        let first = &plan.versions[0];
+        assert_eq!(first.version, "1.0.1");
+        assert_eq!(first.files, vec!["tao_demo.php"]);
+        assert!(first.risks.iter().any(|risk| risk.level == "high"));
+        assert!(first.risks.iter().any(|risk| risk.level == "medium"));
+        assert!(
+            plan.versions[1]
+                .risks
+                .iter()
+                .any(|risk| risk.level == "medium")
+        );
+
+        fs::remove_dir_all(root).expect("cleanup");
     }
 }

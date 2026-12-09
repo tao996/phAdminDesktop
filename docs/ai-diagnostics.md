@@ -37,6 +37,10 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd db backups yihe
 .\phadmin-cli.cmd db backup yihe
 
+# 各模块迁移版本与待执行版本 / 待执行文件与高风险写法（只读）
+.\phadmin-cli.cmd db status yihe
+.\phadmin-cli.cmd db plan yihe
+
 # AI 计划：创建 → 查看 → （桌面端审批）→ 执行
 .\phadmin-cli.cmd plan create yihe db.backup --risk low
 .\phadmin-cli.cmd plan create yihe db.migrate --risk medium
@@ -124,7 +128,7 @@ src-tauri/target/debug/phadmin-cli.exe
 
 - 输出前脱敏 `password/passwd/token/secret/authorization/cookie/Bearer`；
 - 不输出 `.env` 内容、SSH 密码、私钥；
-- CLI 没有部署、重启、写文件、执行 SQL 的命令；
+- CLI 没有任意 shell / 任意 SQL 命令；写操作只能通过计划 + GUI 审批（`apply`），或只写本地 SQLite / 本地备份文件；
 - `db backup` 只读取线上数据库并写本地备份文件，不修改服务器或数据库；
 - `apply` 必须带桌面端审批后的一次性 token；当前支持 `db.backup`、`db.migrate`、`db.restore`、`db.seed`、`sync`、`deploy`、`config`、`release.rollback`；
 - `db.migrate` 会先自动备份数据库，再执行 `php artisan migration r`；
