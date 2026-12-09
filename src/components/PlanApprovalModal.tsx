@@ -3,6 +3,7 @@ import {
   approvePlan,
   canUseTauri,
   listPendingPlans,
+  loadWorkspace,
   rejectPlan,
   type PlanRecord,
 } from "../api/workspace";
@@ -39,6 +40,30 @@ function expiryText(epoch: number): string {
   return new Date(epoch * 1000).toLocaleString("zh-CN", { hour12: false });
 }
 
+/// 把计划翻译成人类能看懂的具体动作；未知类型退回 payload。
+function planSteps(plan: PlanRecord): string[] {
+  if (plan.kind === "db.migrate") {
+    let module = "";
+    try {
+      const payload = JSON.parse(plan.payloadJson) as { module?: unknown };
+      if (typeof payload.module === "string") module = payload.module;
+    } catch {
+      // payload 不是 JSON 时按全量迁移展示
+    }
+    return [
+      "1. 备份数据库到本地 backups/<deployment>/",
+      `2. docker compose exec -T php php artisan migration r${
+        module ? ` --m=${module}` : ""
+      }`,
+      "3. 任一 scope 失败则计划失败（备份保留）",
+    ];
+  }
+  if (plan.kind === "db.backup") {
+    return ["mysqldump → gzip → 本地 backups/<deployment>/<时间戳>.sql.gz"];
+  }
+  return [`payload: ${plan.payloadJson}`];
+}
+
 export function PlanApprovalModal({
   onClose,
   onNotify,
@@ -48,6 +73,9 @@ export function PlanApprovalModal({
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [deploymentNames, setDeploymentNames] = useState<Record<string, string>>(
+    {},
+  );
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
@@ -72,6 +100,29 @@ export function PlanApprovalModal({
       cancelled = true;
     };
   }, [reloadKey]);
+
+  useEffect(() => {
+    if (!canUseTauri()) return;
+    let cancelled = false;
+    void loadWorkspace()
+      .then((data) => {
+        if (cancelled) return;
+        const names: Record<string, string> = {};
+        for (const deployment of data.deployments) {
+          const project = data.projects.find(
+            (item) => item.id === deployment.projectId,
+          );
+          names[deployment.id] = project?.name ?? deployment.projectId;
+        }
+        setDeploymentNames(names);
+      })
+      .catch(() => {
+        // 名称只是展示辅助，失败时退回 deployment id
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const copy = async (text: string) => {
     try {
@@ -203,12 +254,17 @@ export function PlanApprovalModal({
                   <span className="run-id">{plan.id}</span>
                 </div>
                 <div className="plan-meta">
-                  <span>部署：{plan.deploymentId}</span>
+                  <span>项目：{deploymentNames[plan.deploymentId] ?? plan.deploymentId}</span>
                   <span>风险：{plan.risk}</span>
                   <span>创建：{plan.createdAt}</span>
                   <span>过期：{expiryText(plan.expiresAt)}</span>
                   <span>指纹：{plan.diffHash}</span>
                 </div>
+                <ul className="plan-steps">
+                  {planSteps(plan).map((step) => (
+                    <li key={step}>{step}</li>
+                  ))}
+                </ul>
                 <pre className="plan-payload">{prettyPayload(plan.payloadJson)}</pre>
                 <div className="plan-actions">
                   <button
