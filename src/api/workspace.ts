@@ -626,6 +626,24 @@ export async function loadDeploymentConfig(
   return invoke<DeploymentConfig>("load_deployment_config", { deploymentId });
 }
 
+export interface ReleaseRecord {
+  id: string;
+  deploymentId: string;
+  commitSha: string;
+  bundleHash: string;
+  configHash: string;
+  migrationVersion: string;
+  imageTag: string;
+  status: string;
+  createdAt: string;
+}
+
+export async function latestRelease(
+  deploymentId: string,
+): Promise<ReleaseRecord | null> {
+  return invoke<ReleaseRecord | null>("latest_release", { deploymentId });
+}
+
 export async function syncGitItem(
   deploymentId: string,
   itemId: string,

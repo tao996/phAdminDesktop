@@ -976,6 +976,68 @@ select:focus-visible,
   gap: 14px;
 }
 
+.overview-side {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.release-card {
+  min-width: 0;
+}
+
+.release-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(61, 220, 151, 0.12);
+  color: #3ddc97;
+  font-size: 10px;
+}
+
+.release-status.rolled_back {
+  background: rgba(246, 185, 74, 0.12);
+  color: #f6b94a;
+}
+
+.release-status.synced,
+.release-status.pending {
+  background: rgba(91, 140, 255, 0.12);
+  color: #8caeff;
+}
+
+.release-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.empty-inline.error {
+  color: #ff9ba5;
+}
+
+.release-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.release-row > span:first-child {
+  flex: none;
+  color: var(--muted);
+}
+
+.release-row code,
+.release-row > span:last-child {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .activity-card,
 .quick-card,
 .pipeline-card,

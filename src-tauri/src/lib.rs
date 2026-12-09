@@ -92,6 +92,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::load_workspace,
             commands::load_deployment_config,
+            commands::latest_release,
             commands::create_server,
             project_create::create_project,
             project_create::get_project_config,

@@ -542,6 +542,18 @@ pub fn load_deployment_config(
 }
 
 #[tauri::command]
+pub fn latest_release(
+    state: State<'_, AppState>,
+    deployment_id: String,
+) -> Result<Option<crate::release::Release>, String> {
+    let connection = state
+        .db
+        .lock()
+        .map_err(|error| format!("数据库连接被占用: {error}"))?;
+    crate::release::latest_deployed(&connection, &deployment_id)
+}
+
+#[tauri::command]
 pub fn sync_git_item(
     app: AppHandle,
     state: State<'_, AppState>,

@@ -634,3 +634,10 @@ cargo fmt --check
 - 不同 deployment 的发布记录拒绝对比；
 - vbox3 实测：部署计划生成 `configHash=df3d42cad32718cb`、`imageTag=authus/phalcon:5.23.0`，`release diff` 正确列出这两项变化；
 - 验证：`cargo test` 109 passed（4 ignored）、clippy / fmt 通过。
+
+## GUI 当前版本展示（2026-12-09）
+
+- 新增 Tauri 命令 `latest_release`：返回该部署最近一条 `deployed` / `rolled_back` 发布（忽略只同步的 `synced`）；
+- 概览页右侧新增「当前版本」卡片：commit 短 SHA、状态、时间、配置指纹、PHP 镜像；
+- 项目切换或部署/测试连接刷新后自动重新读取；
+- 验证：`cargo test` 109 passed（4 ignored）、clippy / fmt / typecheck / build 通过。

@@ -5,6 +5,7 @@ import type { Activity, Container, Project, Server } from "../data/mock";
 import {
   canUseTauri,
   getContainers,
+  latestRelease,
   listRuns,
   loadDeploymentConfig,
   previewDeployPlan,
@@ -30,6 +31,7 @@ import {
   type BackupEntry,
   type EnvironmentReport,
   type PreviewFile,
+  type ReleaseRecord,
   type RunRecord,
   type SyncItem,
 } from "../api/workspace";
@@ -163,6 +165,100 @@ function StatCard({
         <span className="stat-detail">{detail}</span>
       )}
     </div>
+  );
+}
+
+const RELEASE_STATUS: Record<string, string> = {
+  deployed: "已部署",
+  rolled_back: "已回滚",
+  synced: "已同步",
+  pending: "待部署",
+};
+
+function ReleaseCard({
+  deploymentId,
+  refreshVersion,
+}: {
+  deploymentId: string;
+  refreshVersion: number;
+}) {
+  const [release, setRelease] = useState<ReleaseRecord | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!canUseTauri()) return;
+    let cancelled = false;
+    setRelease(null);
+    setLoaded(false);
+    setError(null);
+    void latestRelease(deploymentId)
+      .then((value) => {
+        if (!cancelled) {
+          setRelease(value);
+          setLoaded(true);
+        }
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) {
+          setError(reason instanceof Error ? reason.message : String(reason));
+          setLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deploymentId, refreshVersion]);
+
+  return (
+    <section className="card release-card">
+      <div className="card-heading">
+        <div>
+          <span className="section-kicker">Release</span>
+          <h3>当前版本</h3>
+        </div>
+        {release && (
+          <span className={`release-status ${release.status}`}>
+            {RELEASE_STATUS[release.status] ?? release.status}
+          </span>
+        )}
+      </div>
+      {error && <div className="empty-inline error">{error}</div>}
+      {!error && !loaded && (
+        <div className="empty-inline">正在读取发布记录…</div>
+      )}
+      {!error && loaded && !release && (
+        <div className="empty-inline">还没有发布记录，部署或同步后生成。</div>
+      )}
+      {release && (
+        <div className="release-meta">
+          <div className="release-row">
+            <span>Commit</span>
+            <code title={release.commitSha}>
+              {release.commitSha ? release.commitSha.slice(0, 7) : "未记录"}
+            </code>
+          </div>
+          <div className="release-row">
+            <span>时间</span>
+            <span>{release.createdAt}</span>
+          </div>
+          {release.configHash && (
+            <div className="release-row">
+              <span>配置指纹</span>
+              <code title={release.configHash}>
+                {release.configHash.slice(0, 8)}
+              </code>
+            </div>
+          )}
+          {release.imageTag && (
+            <div className="release-row">
+              <span>PHP 镜像</span>
+              <code title={release.imageTag}>{release.imageTag}</code>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -343,73 +439,79 @@ export function OverviewPanel({
           </div>
         </section>
 
-        <aside className="card quick-card">
-          <div className="card-heading">
-            <div>
-              <span className="section-kicker">Actions</span>
-              <h3>快捷操作</h3>
+        <div className="overview-side">
+          <ReleaseCard
+            deploymentId={project.id}
+            refreshVersion={refreshVersion}
+          />
+          <aside className="card quick-card">
+            <div className="card-heading">
+              <div>
+                <span className="section-kicker">Actions</span>
+                <h3>快捷操作</h3>
+              </div>
             </div>
-          </div>
-          <div className="quick-actions">
-            <button
-              type="button"
-              className="quick-action primary"
-              title="同步代码/文件、上传配置、启动容器并做健康检查"
-              onClick={() => onSectionChange("deploy")}
-            >
-              <span className="quick-icon">
-                <Icon name="rocket" size={15} />
-              </span>
-              <span>
-                <strong>部署 / 升级</strong>
-                <small>同步代码与配置</small>
-              </span>
-              <Icon name="chevron-right" size={13} />
-            </button>
-            <button
-              type="button"
-              className="quick-action"
-              onClick={() => onAction("docker compose restart php", "重启 PHP")}
-            >
-              <span className="quick-icon">
-                <Icon name="refresh" size={15} />
-              </span>
-              <span>
-                <strong>重启 PHP</strong>
-                <small>清空 opcache 与进程</small>
-              </span>
-              <Icon name="chevron-right" size={13} />
-            </button>
-            <button
-              type="button"
-              className="quick-action"
-              onClick={() => onAction("phadmin:db-backup", "备份数据库")}
-            >
-              <span className="quick-icon">
-                <Icon name="database" size={15} />
-              </span>
-              <span>
-                <strong>备份数据库</strong>
-                <small>立即生成一份备份</small>
-              </span>
-              <Icon name="chevron-right" size={13} />
-            </button>
-            <button
-              type="button"
-              className="quick-action"
-              onClick={() => onSectionChange("containers")}
-            >
-              <span className="quick-icon">
-                <Icon name="box" size={15} />
-              </span>
-              <span>
-                <strong>容器状态</strong>
-                <small>查看服务与日志</small>
-              </span>
-              <Icon name="chevron-right" size={13} />
-            </button>
-          </div>
-        </aside>
+            <div className="quick-actions">
+              <button
+                type="button"
+                className="quick-action primary"
+                title="同步代码/文件、上传配置、启动容器并做健康检查"
+                onClick={() => onSectionChange("deploy")}
+              >
+                <span className="quick-icon">
+                  <Icon name="rocket" size={15} />
+                </span>
+                <span>
+                  <strong>部署 / 升级</strong>
+                  <small>同步代码与配置</small>
+                </span>
+                <Icon name="chevron-right" size={13} />
+              </button>
+              <button
+                type="button"
+                className="quick-action"
+                onClick={() => onAction("docker compose restart php", "重启 PHP")}
+              >
+                <span className="quick-icon">
+                  <Icon name="refresh" size={15} />
+                </span>
+                <span>
+                  <strong>重启 PHP</strong>
+                  <small>清空 opcache 与进程</small>
+                </span>
+                <Icon name="chevron-right" size={13} />
+              </button>
+              <button
+                type="button"
+                className="quick-action"
+                onClick={() => onAction("phadmin:db-backup", "备份数据库")}
+              >
+                <span className="quick-icon">
+                  <Icon name="database" size={15} />
+                </span>
+                <span>
+                  <strong>备份数据库</strong>
+                  <small>立即生成一份备份</small>
+                </span>
+                <Icon name="chevron-right" size={13} />
+              </button>
+              <button
+                type="button"
+                className="quick-action"
+                onClick={() => onSectionChange("containers")}
+              >
+                <span className="quick-icon">
+                  <Icon name="box" size={15} />
+                </span>
+                <span>
+                  <strong>容器状态</strong>
+                  <small>查看服务与日志</small>
+                </span>
+                <Icon name="chevron-right" size={13} />
+              </button>
+            </div>
+          </aside>
+        </div>
       </div>
     </div>
   );

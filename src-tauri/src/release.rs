@@ -192,6 +192,26 @@ pub fn record_details(
     )
 }
 
+/// 当前线上版本：最近一条已部署/已回滚记录（忽略仅同步的记录）。
+pub fn latest_deployed(
+    connection: &Connection,
+    deployment_id: &str,
+) -> Result<Option<Release>, String> {
+    connection
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM releases
+                 WHERE deployment_id = ?1 AND status IN ('deployed', 'rolled_back')
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT 1"
+            ),
+            [deployment_id],
+            from_row,
+        )
+        .optional()
+        .map_err(|error| format!("读取发布记录失败: {error}"))
+}
+
 /// 同一 deployment 里比 `release` 更早的一条记录。
 pub fn previous(connection: &Connection, release: &Release) -> Result<Option<Release>, String> {
     connection
@@ -360,6 +380,17 @@ mod tests {
                 .any(|change| change.field == "configHash")
         );
         assert!(!diff.changes.iter().any(|change| change.field == "imageTag"));
+
+        let synced =
+            create(&connection, "deploy-1", "fff0000", "", "", "", "", "synced").expect("synced");
+        assert_eq!(
+            latest_deployed(&connection, "deploy-1")
+                .expect("latest deployed")
+                .expect("some")
+                .id,
+            diff.to.id
+        );
+        assert_ne!(synced.id, diff.to.id);
 
         drop(connection);
         let _ = std::fs::remove_file(path);
