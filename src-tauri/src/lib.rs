@@ -15,6 +15,7 @@ mod ftp_browser;
 mod hash;
 mod host_nginx;
 mod lock;
+mod mcp;
 mod models;
 mod plan;
 mod plan_commands;

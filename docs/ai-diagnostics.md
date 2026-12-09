@@ -100,6 +100,9 @@ src-tauri/target/debug/phadmin-cli.exe
 # 单独查看某类日志
 .\phadmin-cli.cmd logs yihe --source php
 .\phadmin-cli.cmd logs yihe --source app --output app.log
+
+# MCP server（stdio）：供 Claude Code / Codex / Cursor 接入，见 mcp.md
+.\phadmin-cli.cmd mcp
 ```
 
 `error` 是 `diagnose` 的别名。
@@ -150,7 +153,6 @@ src-tauri/target/debug/phadmin-cli.exe
 - CLI 尚未由安装包自动加入 PATH；
 - Windows 发布包需要把 `phadmin-cli.exe` 作为 sidecar 一并分发。
 ## 桌面端集成
-
 - 日志页「故障诊断」卡片提供：
   - 复制 AI 指令；
   - 导出 JSON 报告；

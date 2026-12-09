@@ -39,6 +39,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli logs <项目> [--source app|php|nginx|nginx-error]
   phadmin-cli containers <项目>
   phadmin-cli export <项目> [--output 文件]
+  phadmin-cli mcp
 
 说明:
   - 默认只读；plan create / apply / db backup 会写本地 SQLite 或本地备份文件
@@ -52,9 +53,11 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   - 日志在输出前会脱敏 password/token/secret 等字段
   - 规则只分析最近 120 分钟日志
   - 可用 PHADMIN_DB 环境变量指定数据库路径
+  - mcp 以 stdio 启动 MCP server，供 Claude Code / Codex / Cursor 接入
 "#;
 
-fn app_data_dir() -> Result<PathBuf, String> {    #[cfg(target_os = "windows")]
+pub(crate) fn app_data_dir() -> Result<PathBuf, String> {
+    #[cfg(target_os = "windows")]
     {
         let base = env::var_os("APPDATA").ok_or_else(|| "未找到 APPDATA 环境变量".to_string())?;
         return Ok(PathBuf::from(base).join("cn.gu19.phadmin.desktop"));
@@ -168,7 +171,7 @@ fn open_cli_state() -> Result<AppState, String> {
     Ok(AppState::new(connection))
 }
 
-fn open_cli_write_state() -> Result<AppState, String> {
+pub(crate) fn open_cli_write_state() -> Result<AppState, String> {
     let path = database_path()?;
     if !path.is_file() {
         return Err(format!(
@@ -1204,6 +1207,7 @@ pub fn run() -> Result<(), String> {
         "logs" => run_logs(rest)?,
         "containers" => run_containers(rest)?,
         "export" => run_export(rest)?,
+        "mcp" => crate::mcp::run()?,
         "help" | "--help" | "-h" => print!("{HELP}"),
         "--version" | "-V" => println!("phadmin-cli {}", env!("CARGO_PKG_VERSION")),
         _ => return Err(format!("未知命令: {command}\n\n{HELP}")),
