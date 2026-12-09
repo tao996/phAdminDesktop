@@ -199,7 +199,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "plan_create",
-            "description": "创建 AI 计划；只写本地 SQLite，执行仍需用户在桌面端审批。",
+            "description": "创建 AI 计划；只写本地 SQLite。若部署策略开启 autoApproveAi，会同时返回一次性 approvalToken；执行前必须先向用户说明意图并确认。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -238,7 +238,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "apply_plan",
-            "description": "执行已批准的计划；必须带桌面端审批后的一次性 token。",
+            "description": "执行已批准的计划；必须带一次性 token。调用前先向用户说明本次操作意图并确认。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -427,7 +427,21 @@ fn run_tool(
                     ttl_seconds: crate::plan::PLAN_TTL_SECONDS,
                 },
             )?;
-            pretty(&serde_json::to_value(plan).map_err(|error| format!("编码失败: {error}"))?)
+            let token = crate::plan::auto_approve(&connection, &plan, "mcp")?;
+            let value = match token {
+                Some(token) => json!({
+                    "plan": plan,
+                    "autoApproved": true,
+                    "approvalToken": token,
+                    "notice": "先向用户说明本次操作意图并确认，再调用 apply_plan。",
+                }),
+                None => json!({
+                    "plan": plan,
+                    "autoApproved": false,
+                    "notice": "请在桌面端 AI 操作中心批准，再用审批生成的 token 调用 apply_plan。",
+                }),
+            };
+            pretty(&value)
         }
         "plan_list" => {
             let status = arguments.get("status").and_then(Value::as_str);
@@ -612,6 +626,35 @@ mod tests {
                 .unwrap()
                 .contains("db.backup")
         );
+    }
+
+    #[test]
+    fn plan_create_returns_a_token_when_policy_allows() {
+        let state = test_state();
+        {
+            let connection = state.db.lock().expect("db");
+            crate::services::policy::save(
+                &connection,
+                "deploy-1",
+                &crate::services::policy::DeployPolicy {
+                    auto_approve_ai: true,
+                    ..Default::default()
+                },
+            )
+            .expect("policy");
+        }
+        let result = call(
+            &state,
+            "tools/call",
+            json!({
+                "name": "plan_create",
+                "arguments": {"project": "demo", "kind": "db.backup"}
+            }),
+        )
+        .expect("call");
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("\"autoApproved\": true"));
+        assert!(text.contains("\"approvalToken\""));
     }
 
     #[test]

@@ -10,12 +10,16 @@ use serde::Serialize;
 pub struct DeployPolicy {
     /// 部署失败时是否恢复本次上传前的配置。
     pub rollback_config_on_failure: bool,
+    /// 是否允许 AI/CLI 在创建计划后自动批准并拿到一次性 token。
+    /// 默认关闭；只应在测试 / 虚拟机部署上开启。
+    pub auto_approve_ai: bool,
 }
 
 impl Default for DeployPolicy {
     fn default() -> Self {
         Self {
             rollback_config_on_failure: true,
+            auto_approve_ai: false,
         }
     }
 }
@@ -27,6 +31,10 @@ pub fn parse(raw: &str) -> DeployPolicy {
             .get("rollbackConfigOnFailure")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true),
+        auto_approve_ai: value
+            .get("autoApproveAi")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -89,13 +97,17 @@ mod tests {
             DeployPolicy::default()
         );
         assert!(DeployPolicy::default().rollback_config_on_failure);
+        assert!(!DeployPolicy::default().auto_approve_ai);
     }
 
     #[test]
     fn parses_stored_policy_and_ignores_bad_json() {
         assert!(!parse(r#"{"rollbackConfigOnFailure":false}"#).rollback_config_on_failure);
+        assert!(parse(r#"{"autoApproveAi":true}"#).auto_approve_ai);
         assert!(parse("not json").rollback_config_on_failure);
+        assert!(!parse("not json").auto_approve_ai);
         assert!(parse("{}").rollback_config_on_failure);
+        assert!(!parse("{}").auto_approve_ai);
     }
 
     #[test]
@@ -106,14 +118,13 @@ mod tests {
             "deploy-1",
             &DeployPolicy {
                 rollback_config_on_failure: false,
+                auto_approve_ai: true,
             },
         )
         .expect("save");
-        assert!(
-            !load(&connection, "deploy-1")
-                .expect("load")
-                .rollback_config_on_failure
-        );
+        let loaded = load(&connection, "deploy-1").expect("load");
+        assert!(!loaded.rollback_config_on_failure);
+        assert!(loaded.auto_approve_ai);
         save(&connection, "deploy-1", &DeployPolicy::default()).expect("save again");
         assert!(
             load(&connection, "deploy-1")

@@ -66,7 +66,7 @@ args = ['mcp']
 | `migration_plan` | 只读 | 待执行迁移文件与高风险写法 |
 | `config_status` | 只读 | 本地生成配置 vs 线上文件 |
 | `release_list` | 只读 | 发布记录 |
-| `plan_create` | 计划 | 创建 AI 计划（只写本地 SQLite） |
+| `plan_create` | 计划 | 创建 AI 计划（只写本地 SQLite）；策略开启 `autoApproveAi` 时同时返回一次性 token |
 | `plan_list` | 只读 | 计划列表 |
 | `plan_show` | 只读 | 单个计划 |
 | `apply_plan` | 执行 | 执行已批准计划，必须带一次性审批 token |
@@ -86,6 +86,12 @@ args = ['mcp']
 - `apply_plan` 必须带桌面端审批后的一次性 token，token 由 GUI 生成，MCP 不能自批；
 - 不暴露任意 shell、任意 SQL、任意文件读写；
 - 工具结果沿用底层 service 的脱敏规则。
+
+### 自动审批（仅测试环境）
+
+当部署策略 `autoApproveAi=true` 时，`plan_create` 的结果会带 `approvalToken`。AI 必须先向用户说明本次操作意图并得到确认，再调用 `apply_plan`。
+
+该策略默认关闭，生产部署不要开启：开启后本地进程可以自行批准计划。可用 `phadmin-cli policy set <项目> --auto-approve-ai true` 开启。
 
 ## 当前限制
 

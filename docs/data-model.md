@@ -516,13 +516,15 @@ CREATE TABLE deployment_policies (
   allow_json         TEXT NOT NULL DEFAULT '["read","plan"]',
   approval_level     TEXT NOT NULL DEFAULT 'always',
   maintenance_window TEXT NOT NULL DEFAULT '',
-  policy_json        TEXT NOT NULL DEFAULT '{}',  -- {"rollbackConfigOnFailure":true}
+  policy_json        TEXT NOT NULL DEFAULT '{}',  -- {"rollbackConfigOnFailure":true,"autoApproveAi":false}
   updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
 );
 ```
 
-`policy_json` 当前只存失败处理：`rollbackConfigOnFailure`（默认 `true`）。
-桌面端或 `phadmin-cli policy set` 修改；部署计划失败时按它决定是否恢复本次上传前的配置。
+`policy_json` 当前存失败处理与测试环境开关：
+- `rollbackConfigOnFailure`（默认 `true`）：部署计划失败时是否恢复本次上传前的配置；
+- `autoApproveAi`（默认 `false`）：是否允许 AI/CLI 创建计划后自动批准并拿到一次性 token；只应在测试/虚拟机部署开启。
+桌面端或 `phadmin-cli policy set` 修改。
 
 索引：`plans(deployment_id, created_at DESC)`、`approvals(plan_id)`、
 `releases(deployment_id, created_at DESC)`、`audit_events(deployment_id, created_at DESC)`。

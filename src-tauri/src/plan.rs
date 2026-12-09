@@ -792,6 +792,43 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
     }
 }
 
+/// 生成一次性审批 token：每次用 OS 随机种子的 SipHash，拼出 192 位十六进制。
+pub fn make_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut parts = Vec::new();
+    for _ in 0..3 {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0),
+        );
+        hasher.write_u32(std::process::id());
+        parts.push(format!("{:016x}", hasher.finish()));
+    }
+    parts.join("")
+}
+
+/// 部署策略允许时自动批准计划并把 token 交给调用方；默认策略返回 None。
+///
+/// 这是给测试 / 虚拟机环境用的显式开关：开启后本地进程可以自批，
+/// 生产部署必须保持关闭。
+pub fn auto_approve(
+    connection: &Connection,
+    plan: &Plan,
+    actor: &str,
+) -> Result<Option<String>, String> {
+    let policy = crate::services::policy::load(connection, &plan.deployment_id)?;
+    if !policy.auto_approve_ai {
+        return Ok(None);
+    }
+    let token = make_token();
+    approve(connection, &plan.id, &token, actor, APPROVAL_TTL_SECONDS)?;
+    Ok(Some(token))
+}
+
 /// 为部署创建「回滚到上一版本」的计划；仍走正常审批。
 pub fn create_rollback(state: &AppState, deployment_id: &str) -> Result<Plan, String> {
     let connection = state
@@ -1085,6 +1122,33 @@ mod tests {
         assert_ne!(payload["releaseId"], second.id);
 
         drop(state);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn auto_approve_requires_the_policy_and_returns_a_token() {
+        let (path, connection) = temp_db();
+        let plan = create_plan(&connection);
+        assert_eq!(auto_approve(&connection, &plan, "cli").expect("off"), None);
+        assert_eq!(get(&connection, &plan.id).expect("get").status, "pending");
+
+        crate::services::policy::save(
+            &connection,
+            "deploy-1",
+            &crate::services::policy::DeployPolicy {
+                auto_approve_ai: true,
+                ..Default::default()
+            },
+        )
+        .expect("policy");
+        let token = auto_approve(&connection, &plan, "cli")
+            .expect("on")
+            .expect("token");
+        assert!(token.len() >= 32);
+        assert_eq!(get(&connection, &plan.id).expect("get").status, "approved");
+        consume(&connection, &plan.id, &token).expect("consume");
+
+        drop(connection);
         let _ = std::fs::remove_file(path);
     }
 

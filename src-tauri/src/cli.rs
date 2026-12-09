@@ -30,7 +30,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli config generate <项目>
   phadmin-cli config status <项目>
   phadmin-cli policy show <项目>
-  phadmin-cli policy set <项目> --rollback-config true|false
+  phadmin-cli policy set <项目> [--rollback-config true|false] [--auto-approve-ai true|false]
   phadmin-cli release list <项目> [--limit N]
   phadmin-cli release show <release_id>
   phadmin-cli release diff <release_id> [--against <release_id>]
@@ -47,6 +47,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   - config generate 只写本地生成目录；config status 对比线上文件，不修改
   - config 计划的 payload 可写 {"backup":false} 关闭上传前备份
   - policy set 只改本地 SQLite；部署失败默认回滚本次配置
+  - autoApproveAi 仅供测试/虚拟机：开启后 plan create --auto-approve 可拿到一次性 token
   - db status / db plan 只读：迁移版本、待执行文件与高风险写法提示
   - db pull 只读导出到本地并按列名脱敏；db push-plan 只创建计划，执行需要审批
   - db import 把 pull 的 SQL 导入本机 MySQL（只写本地，不需要审批）
@@ -625,7 +626,7 @@ fn parse_json_arg(raw: &str, name: &str) -> Result<serde_json::Value, String> {
 
 fn run_plan(args: &[String]) -> Result<(), String> {
     let usage = "用法:
-  phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high]
+  phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high] [--auto-approve]
   phadmin-cli plan list [--status 状态] [--limit N]
   phadmin-cli plan show <plan_id>";
     let action = args
@@ -638,6 +639,7 @@ fn run_plan(args: &[String]) -> Result<(), String> {
             let kind = args.get(2).ok_or_else(|| usage.to_string())?;
             let mut payload = serde_json::json!({});
             let mut risk = "low".to_string();
+            let mut auto_approve_requested = false;
             let mut index = 3;
             while index < args.len() {
                 match args[index].as_str() {
@@ -650,6 +652,7 @@ fn run_plan(args: &[String]) -> Result<(), String> {
                         index += 1;
                         risk = args.get(index).ok_or("--risk 需要值")?.clone();
                     }
+                    "--auto-approve" => auto_approve_requested = true,
                     other => return Err(format!("未知参数: {other}\n{usage}")),
                 }
                 index += 1;
@@ -678,11 +681,28 @@ fn run_plan(args: &[String]) -> Result<(), String> {
                     ttl_seconds: plan::PLAN_TTL_SECONDS,
                 },
             )?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&created)
+            if auto_approve_requested {
+                let token = plan::auto_approve(&connection, &created, "cli")?.ok_or_else(|| {
+                    "该部署未开启 autoApproveAi：请先在桌面端审批，或 policy set 开启（仅测试环境）"
+                        .to_string()
+                })?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "plan": created,
+                        "autoApproved": true,
+                        "approvalToken": token,
+                        "notice": "先向用户说明操作意图并确认，再执行 apply。",
+                    }))
                     .map_err(|error| format!("输出失败: {error}"))?
-            );
+                );
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&created)
+                        .map_err(|error| format!("输出失败: {error}"))?
+                );
+            }
             Ok(())
         }
         "list" => {
@@ -779,8 +799,7 @@ fn run_config(args: &[String]) -> Result<(), String> {
 }
 
 fn run_policy(args: &[String]) -> Result<(), String> {
-    let usage =
-        "用法: phadmin-cli policy show <项目> | policy set <项目> --rollback-config true|false";
+    let usage = "用法: phadmin-cli policy show <项目> | policy set <项目> [--rollback-config true|false] [--auto-approve-ai true|false]";
     let action = args
         .first()
         .map(String::as_str)
@@ -802,27 +821,32 @@ fn run_policy(args: &[String]) -> Result<(), String> {
         }
         "set" => {
             let mut rollback: Option<bool> = None;
+            let mut auto_approve: Option<bool> = None;
             let mut index = 2;
             while index < args.len() {
-                match args[index].as_str() {
-                    "--rollback-config" => {
+                let flag = args[index].as_str();
+                match flag {
+                    "--rollback-config" | "--auto-approve-ai" => {
                         index += 1;
-                        let raw = args.get(index).ok_or("--rollback-config 需要 true/false")?;
-                        rollback = Some(match raw.as_str() {
+                        let raw = args.get(index).ok_or(format!("{flag} 需要 true/false"))?;
+                        let value = match raw.as_str() {
                             "true" => true,
                             "false" => false,
-                            other => {
-                                return Err(format!(
-                                    "--rollback-config 只能是 true/false: {other}"
-                                ));
-                            }
-                        });
+                            other => return Err(format!("{flag} 只能是 true/false: {other}")),
+                        };
+                        if flag == "--rollback-config" {
+                            rollback = Some(value);
+                        } else {
+                            auto_approve = Some(value);
+                        }
                     }
                     other => return Err(format!("未知参数: {other}\n{usage}")),
                 }
                 index += 1;
             }
-            let value = rollback.ok_or_else(|| usage.to_string())?;
+            if rollback.is_none() && auto_approve.is_none() {
+                return Err(usage.to_string());
+            }
             let state = open_cli_write_state()?;
             let connection = state
                 .db
@@ -830,7 +854,12 @@ fn run_policy(args: &[String]) -> Result<(), String> {
                 .map_err(|error| format!("数据库连接被占用: {error}"))?;
             let deployment_id = resolve_project(&connection, target)?;
             let mut policy = services::policy::load(&connection, &deployment_id)?;
-            policy.rollback_config_on_failure = value;
+            if let Some(value) = rollback {
+                policy.rollback_config_on_failure = value;
+            }
+            if let Some(value) = auto_approve {
+                policy.auto_approve_ai = value;
+            }
             services::policy::save(&connection, &deployment_id, &policy)?;
             println!(
                 "{}",
