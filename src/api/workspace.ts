@@ -1015,6 +1015,29 @@ export async function createRollbackPlan(
   return invoke<PlanRecord>("create_rollback_plan", { deploymentId });
 }
 
+export interface AuditRecord {
+  id: string;
+  actor: string;
+  action: string;
+  deploymentId: string;
+  planId: string;
+  runId: string;
+  detailJson: string;
+  createdAt: string;
+}
+
+export async function listAuditEvents(
+  deploymentId?: string,
+  planId?: string,
+  limit = 100,
+): Promise<AuditRecord[]> {
+  return invoke<AuditRecord[]>("list_audit_events", {
+    deploymentId,
+    planId,
+    limit,
+  });
+}
+
 export async function approvePlan(planId: string, token: string): Promise<string> {
   return invoke<string>("approve_plan", { planId, token });
 }

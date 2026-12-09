@@ -732,3 +732,10 @@ cargo fmt --check
 - 无 token 时不产生任何通知；
 - 实测：stdio 请求带 `progressToken` 时，先收到 `notifications/progress`，再收到工具响应；
 - 验证：`cargo test` 132 passed（5 ignored）、clippy / fmt 通过。
+
+## AI 操作中心：审计页签（2026-12-10）
+
+- `audit::list`：按 deployment / plan 过滤、按时间倒序读取 `audit_events`；
+- 新增 Tauri 命令 `list_audit_events`；
+- 「AI 操作中心」增加「审计」页签：显示动作、执行者、项目、时间、计划 / 任务 ID 与 detail JSON；
+- 验证：`cargo test` 132 passed（5 ignored）、clippy / fmt / typecheck / build 通过。

@@ -181,6 +181,7 @@ pub fn run() {
             commands::list_deploy_runs,
             commands::read_run_log,
             plan_commands::list_plans,
+            plan_commands::list_audit_events,
             plan_commands::create_rollback_plan,
             plan_commands::approve_plan,
             plan_commands::reject_plan,

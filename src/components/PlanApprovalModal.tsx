@@ -4,14 +4,18 @@ import {
   approvePlan,
   canUseTauri,
   createRollbackPlan,
+  listAuditEvents,
   listPlans,
   loadWorkspace,
   rejectPlan,
+  type AuditRecord,
   type PlanRecord,
 } from "../api/workspace";
 import { Icon } from "./Icon";
 
-type PlanTab = "pending" | "active" | "history";
+type PlanTab = "pending" | "active" | "history" | "audit";
+const PLAN_TABS = ["pending", "active", "history"] as const;
+type PlanStatusTab = (typeof PLAN_TABS)[number];
 
 interface PlanApprovalModalProps {
   onClose: () => void;
@@ -245,6 +249,9 @@ export function PlanApprovalModal({
 }: PlanApprovalModalProps) {
   const [plans, setPlans] = useState<PlanRecord[]>([]);
   const [tab, setTab] = useState<PlanTab>("pending");
+  const [auditEvents, setAuditEvents] = useState<AuditRecord[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -283,6 +290,26 @@ export function PlanApprovalModal({
       cancelled = true;
     };
   }, [reloadKey]);
+
+  useEffect(() => {
+    if (tab !== "audit" || !canUseTauri()) return;
+    let cancelled = false;
+    setAuditLoading(true);
+    setAuditError(null);
+    void listAuditEvents(undefined, undefined, 100)
+      .then((data) => {
+        if (!cancelled) setAuditEvents(data);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) setAuditError(messageOf(reason));
+      })
+      .finally(() => {
+        if (!cancelled) setAuditLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, reloadKey]);
 
   useEffect(() => {
     if (!canUseTauri()) return;
@@ -373,7 +400,7 @@ export function PlanApprovalModal({
     }
   };
 
-  const byTab: Record<PlanTab, PlanRecord[]> = {
+  const byTab: Record<PlanStatusTab, PlanRecord[]> = {
     pending: plans.filter((plan) => plan.status === "pending"),
     active: plans.filter(
       (plan) => plan.status === "approved" || plan.status === "running",
@@ -382,7 +409,7 @@ export function PlanApprovalModal({
       (plan) => !["pending", "approved", "running"].includes(plan.status),
     ),
   };
-  const visiblePlans = byTab[tab];
+  const visiblePlans = tab === "audit" ? [] : byTab[tab];
 
   const handleRollback = async (plan: PlanRecord) => {
     if (!window.confirm(`为 ${plan.deploymentId} 创建回滚计划？创建后仍需批准。`)) {
@@ -449,6 +476,7 @@ export function PlanApprovalModal({
               ["pending", `待审批 ${byTab.pending.length}`],
               ["active", `执行中 ${byTab.active.length}`],
               ["history", `历史 ${byTab.history.length}`],
+              ["audit", "审计"],
             ] as [PlanTab, string][]
           ).map(([value, label]) => (
             <button
@@ -517,6 +545,46 @@ export function PlanApprovalModal({
         )}
 
         <div className="runs-body">
+          {tab === "audit" ? (
+            <>
+              {auditLoading && <div className="runs-empty">正在读取审计事件…</div>}
+              {!auditLoading && auditError && (
+                <div className="runs-empty error">{auditError}</div>
+              )}
+              {!auditLoading && !auditError && auditEvents.length === 0 && (
+                <div className="runs-empty">还没有审计事件。</div>
+              )}
+              {!auditLoading &&
+                !auditError &&
+                auditEvents.map((event) => (
+                  <div className="plan-card" key={event.id}>
+                    <div className="plan-head">
+                      <strong>{event.action}</strong>
+                      <span className="run-id">{event.id}</span>
+                    </div>
+                    <div className="plan-meta">
+                      <span>执行者：{event.actor}</span>
+                      <span>
+                        项目：
+                        {event.deploymentId
+                          ? deploymentNames[event.deploymentId] ??
+                            event.deploymentId
+                          : "全局"}
+                      </span>
+                      <span>时间：{event.createdAt}</span>
+                      {event.planId && <span>计划：{event.planId}</span>}
+                      {event.runId && <span>任务：{event.runId}</span>}
+                    </div>
+                    {event.detailJson !== "{}" && (
+                      <pre className="plan-payload">
+                        {prettyPayload(event.detailJson)}
+                      </pre>
+                    )}
+                  </div>
+                ))}
+            </>
+          ) : (
+            <>
           {loading && <div className="runs-empty">正在读取计划…</div>}
           {!loading && error && <div className="runs-empty error">{error}</div>}
           {!loading && !error && visiblePlans.length === 0 && (
@@ -601,6 +669,8 @@ export function PlanApprovalModal({
                 </div>
               </div>
             ))}
+            </>
+          )}
         </div>
 
         <div className="modal-footer">

@@ -4,9 +4,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, params};
+use serde::Serialize;
 use serde_json::Value;
 
 static AUDIT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditRecord {
+    pub id: String,
+    pub actor: String,
+    pub action: String,
+    pub deployment_id: String,
+    pub plan_id: String,
+    pub run_id: String,
+    pub detail_json: String,
+    pub created_at: String,
+}
 
 pub struct AuditEvent<'a> {
     pub actor: &'a str,
@@ -47,6 +61,44 @@ pub fn record(connection: &Connection, event: AuditEvent<'_>) -> Result<String, 
     Ok(id)
 }
 
+/// 最近审计事件；可按 deployment / plan 过滤。
+pub fn list(
+    connection: &Connection,
+    deployment_id: Option<&str>,
+    plan_id: Option<&str>,
+    limit: i64,
+) -> Result<Vec<AuditRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT id, actor, action, deployment_id, plan_id, run_id, detail_json, created_at
+             FROM audit_events
+             WHERE (?1 IS NULL OR deployment_id = ?1)
+               AND (?2 IS NULL OR plan_id = ?2)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?3",
+        )
+        .map_err(|error| format!("读取审计日志失败: {error}"))?;
+    let rows = statement
+        .query_map(
+            params![deployment_id, plan_id, limit.clamp(1, 500)],
+            |row| {
+                Ok(AuditRecord {
+                    id: row.get(0)?,
+                    actor: row.get(1)?,
+                    action: row.get(2)?,
+                    deployment_id: row.get(3)?,
+                    plan_id: row.get(4)?,
+                    run_id: row.get(5)?,
+                    detail_json: row.get(6)?,
+                    created_at: row.get(7)?,
+                })
+            },
+        )
+        .map_err(|error| format!("读取审计日志失败: {error}"))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| format!("读取审计日志失败: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +136,15 @@ mod tests {
             .expect("read");
         assert_eq!(action, "deploy.start");
         assert!(detail.contains("\"steps\":3"));
+
+        let events = list(&connection, Some("deploy-1"), Some("plan-1"), 10).expect("list");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "deploy.start");
+        assert!(
+            list(&connection, Some("other"), None, 10)
+                .expect("list")
+                .is_empty()
+        );
 
         drop(connection);
         let _ = std::fs::remove_file(path);

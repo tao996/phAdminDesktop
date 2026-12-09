@@ -31,6 +31,25 @@ pub fn create_rollback_plan(
 }
 
 #[tauri::command]
+pub fn list_audit_events(
+    state: State<'_, AppState>,
+    deployment_id: Option<String>,
+    plan_id: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<crate::audit::AuditRecord>, String> {
+    let connection = state
+        .db
+        .lock()
+        .map_err(|error| format!("数据库连接被占用: {error}"))?;
+    crate::audit::list(
+        &connection,
+        deployment_id.as_deref(),
+        plan_id.as_deref(),
+        i64::from(limit.unwrap_or(100)),
+    )
+}
+
+#[tauri::command]
 pub fn approve_plan(
     state: State<'_, AppState>,
     plan_id: String,
