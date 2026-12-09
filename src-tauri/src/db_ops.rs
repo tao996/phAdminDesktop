@@ -143,7 +143,7 @@ pub fn migrate_database(
     state: State<'_, AppState>,
     deployment_id: String,
 ) -> Result<String, String> {
-    crate::services::database::migrate(state.inner(), &deployment_id)
+    crate::services::database::migrate(state.inner(), &deployment_id, None)
 }
 
 fn seed_directory(app: &AppHandle, deployment_id: &str) -> Result<PathBuf, String> {

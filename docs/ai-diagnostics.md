@@ -40,6 +40,8 @@ src-tauri/target/debug/phadmin-cli.exe
 # AI 计划：创建 → 查看 → （桌面端审批）→ 执行
 .\phadmin-cli.cmd plan create yihe db.backup --risk low
 .\phadmin-cli.cmd plan create yihe db.migrate --risk medium
+# 只迁移指定模块（避免其它模块的数据库配置问题阻塞）
+.\phadmin-cli.cmd plan create yihe db.migrate --risk medium --payload '{"module":"tao"}'
 .\phadmin-cli.cmd plan list --status pending
 .\phadmin-cli.cmd plan show <plan_id>
 .\phadmin-cli.cmd apply <plan_id> --approval <token>

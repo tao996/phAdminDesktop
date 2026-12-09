@@ -241,7 +241,14 @@ pub fn download(
 }
 
 /// 在服务器执行结构迁移（`php artisan migration r`）。
-pub fn migrate(state: &AppState, deployment_id: &str) -> Result<String, String> {
+///
+/// `module` 非空时只迁移该 scope（`--m=<module>`），避免无关模块的
+/// 数据库连接失败阻塞本应用的迁移。
+pub fn migrate(
+    state: &AppState,
+    deployment_id: &str,
+    module: Option<&str>,
+) -> Result<String, String> {
     let context = {
         let connection = state
             .db
@@ -252,17 +259,7 @@ pub fn migrate(state: &AppState, deployment_id: &str) -> Result<String, String> 
     if context.target.kind == "filesystem" {
         return Err("filesystem 目标没有容器，数据库运维命令不可用".to_string());
     }
-    let args = [
-        "compose",
-        "exec",
-        "-T",
-        "php",
-        "php",
-        "artisan",
-        "migration",
-        "r",
-    ]
-    .map(str::to_string);
+    let args = migration_args(module)?;
     // 迁移要在 php 容器里执行；项目停着时先把 compose 声明的服务补齐。
     let ready = crate::services::containers::ensure_services_for(&context.target)?;
     let (success, output) = runner::capture_target_command(&context.target, "docker", &args)?;
@@ -272,9 +269,53 @@ pub fn migrate(state: &AppState, deployment_id: &str) -> Result<String, String> 
     Ok(format!("{ready}\n{output}"))
 }
 
+fn migration_args(module: Option<&str>) -> Result<Vec<String>, String> {
+    let mut args = [
+        "compose",
+        "exec",
+        "-T",
+        "php",
+        "php",
+        "artisan",
+        "migration",
+        "r",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    if let Some(module) = module {
+        if module.is_empty()
+            || !module.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+            })
+        {
+            return Err(format!("模块名不合法: {module}"));
+        }
+        args.push("--m".to_string());
+        args.push(module.to_string());
+    }
+    Ok(args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_migration_args_with_optional_module() {
+        assert_eq!(
+            migration_args(None)
+                .expect("args")
+                .last()
+                .map(String::as_str),
+            Some("r")
+        );
+        let args = migration_args(Some("tao")).expect("args");
+        assert_eq!(
+            &args[args.len() - 2..],
+            &["--m".to_string(), "tao".to_string()]
+        );
+        assert!(migration_args(Some("tao; rm -rf /")).is_err());
+    }
 
     #[test]
     fn builds_mysqldump_args_with_optional_password() {

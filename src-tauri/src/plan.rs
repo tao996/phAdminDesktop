@@ -428,8 +428,10 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
             serde_json::to_string(&result).map_err(|error| format!("结果编码失败: {error}"))
         }
         "db.migrate" => {
+            let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
+            let module = payload.get("module").and_then(Value::as_str);
             let backup = services::database::backup(state, data_dir, &plan.deployment_id)?;
-            let output = services::database::migrate(state, &plan.deployment_id)?;
+            let output = services::database::migrate(state, &plan.deployment_id, module)?;
             Ok(serde_json::json!({"backup": backup, "output": output}).to_string())
         }
         other => Err(format!("暂不支持的计划类型: {other}")),
