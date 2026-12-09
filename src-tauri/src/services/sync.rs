@@ -642,10 +642,16 @@ pub fn sync_items(
     let selected = if item_ids.is_empty() {
         items
     } else {
-        item_ids
-            .iter()
-            .filter_map(|id| items.iter().find(|item| &item.id == id).cloned())
-            .collect()
+        let mut selected = Vec::new();
+        for id in item_ids {
+            let item = items
+                .iter()
+                .find(|item| &item.id == id)
+                .cloned()
+                .ok_or_else(|| format!("同步项不存在: {id}"))?;
+            selected.push(item);
+        }
+        selected
     };
     if selected.is_empty() {
         return Err("没有可同步的项".to_string());
