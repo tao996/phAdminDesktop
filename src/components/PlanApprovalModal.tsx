@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  applyPlan,
   approvePlan,
   canUseTauri,
   listPendingPlans,
@@ -72,7 +73,13 @@ export function PlanApprovalModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [applying, setApplying] = useState<string | null>(null);
+  const [tokens, setTokens] = useState<
+    Record<string, { token: string; risk: string; kind: string }>
+  >({});
+  const [results, setResults] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
   const [deploymentNames, setDeploymentNames] = useState<Record<string, string>>(
     {},
   );
@@ -138,8 +145,11 @@ export function PlanApprovalModal({
     try {
       const token = makeToken();
       await approvePlan(plan.id, token);
-      setTokens((current) => ({ ...current, [plan.id]: token }));
-      onNotify("已批准；把 token 交给 AI 执行");
+      setTokens((current) => ({
+        ...current,
+        [plan.id]: { token, risk: plan.risk, kind: plan.kind },
+      }));
+      onNotify("已批准；可交给 AI 执行，或直接在弹窗内执行");
       setReloadKey((value) => value + 1);
     } catch (reason) {
       onNotify(messageOf(reason));
@@ -161,6 +171,32 @@ export function PlanApprovalModal({
     }
   };
 
+  const handleApply = async (planId: string, token: string, risk: string) => {
+    if (
+      risk !== "low" &&
+      !window.confirm(`执行 ${planId}？该操作会修改线上数据。`)
+    ) {
+      return;
+    }
+    setApplying(planId);
+    try {
+      const result = await applyPlan(planId, token);
+      setResults((current) => ({
+        ...current,
+        [planId]: { ok: true, text: result.result },
+      }));
+      onNotify("计划执行完成");
+    } catch (reason) {
+      setResults((current) => ({
+        ...current,
+        [planId]: { ok: false, text: messageOf(reason) },
+      }));
+      onNotify("计划执行失败");
+    } finally {
+      setApplying(null);
+    }
+  };
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
@@ -174,7 +210,7 @@ export function PlanApprovalModal({
             <span className="section-kicker">AI Plans</span>
             <h2>AI 操作审批</h2>
             <p className="runs-subtitle">
-              批准后生成一次性 token，由 AI 执行 `phadmin-cli apply`。
+              批准后生成一次性 token：可交给 AI 执行，也可直接在弹窗内执行。
             </p>
           </div>
           <button
@@ -204,20 +240,28 @@ export function PlanApprovalModal({
 
         {Object.keys(tokens).length > 0 && (
           <div className="plan-tokens">
-            {Object.entries(tokens).map(([planId, token]) => {
-              const command = `phadmin-cli apply ${planId} --approval ${token}`;
+            {Object.entries(tokens).map(([planId, entry]) => {
+              const command = `phadmin-cli apply ${planId} --approval ${entry.token}`;
+              const result = results[planId];
               return (
                 <div className="plan-token" key={planId}>
                   <div className="plan-token-main">
-                    <span className="muted-caption">已批准 · {planId}</span>
-                    <code>{token}</code>
+                    <span className="muted-caption">
+                      已批准 · {planId} · {entry.kind}
+                    </span>
+                    <code>{entry.token}</code>
                     <code className="plan-command">{command}</code>
+                    {result && (
+                      <pre className={`plan-result ${result.ok ? "ok" : "error"}`}>
+                        {result.text}
+                      </pre>
+                    )}
                   </div>
                   <div className="plan-token-actions">
                     <button
                       type="button"
                       className="mini-button"
-                      onClick={() => void copy(token)}
+                      onClick={() => void copy(entry.token)}
                     >
                       <Icon name="copy" size={11} />
                       复制 token
@@ -229,6 +273,17 @@ export function PlanApprovalModal({
                     >
                       <Icon name="copy" size={11} />
                       复制命令
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-button"
+                      disabled={applying === planId}
+                      onClick={() =>
+                        void handleApply(planId, entry.token, entry.risk)
+                      }
+                    >
+                      <Icon name="play" size={11} />
+                      {applying === planId ? "执行中…" : "在本机执行"}
                     </button>
                   </div>
                 </div>

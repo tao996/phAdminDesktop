@@ -1,9 +1,9 @@
 //! AI 计划的 GUI 命令层；审批动作只从这里（桌面端）发起。
 
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::AppState;
-use crate::plan::{self, APPROVAL_TTL_SECONDS, Plan};
+use crate::plan::{self, APPROVAL_TTL_SECONDS, ApplyResult, Plan};
 
 #[tauri::command]
 pub fn list_pending_plans(state: State<'_, AppState>) -> Result<Vec<Plan>, String> {
@@ -34,4 +34,19 @@ pub fn reject_plan(state: State<'_, AppState>, plan_id: String) -> Result<(), St
         .lock()
         .map_err(|error| format!("数据库连接被占用: {error}"))?;
     plan::reject(&connection, &plan_id, "gui")
+}
+
+/// 在桌面端直接执行已批准的计划；长任务放到后台线程，避免阻塞 UI。
+#[tauri::command(async)]
+pub fn apply_plan(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    plan_id: String,
+    token: String,
+) -> Result<ApplyResult, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("获取数据目录失败: {error}"))?;
+    plan::apply(state.inner(), &data_dir, &plan_id, &token)
 }

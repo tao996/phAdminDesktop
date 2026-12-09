@@ -974,3 +974,16 @@ export async function rejectPlan(planId: string): Promise<void> {
   return invoke<void>("reject_plan", { planId });
 }
 
+export interface PlanApplyResult {
+  planId: string;
+  kind: string;
+  result: string;
+}
+
+export async function applyPlan(
+  planId: string,
+  token: string,
+): Promise<PlanApplyResult> {
+  return invoke<PlanApplyResult>("apply_plan", { planId, token });
+}
+

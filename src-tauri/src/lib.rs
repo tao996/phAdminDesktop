@@ -179,6 +179,7 @@ pub fn run() {
             plan_commands::list_pending_plans,
             plan_commands::approve_plan,
             plan_commands::reject_plan,
+            plan_commands::apply_plan,
             deploy::start_deploy,
             deploy::preview_deploy_plan,
             runner::run_command,
