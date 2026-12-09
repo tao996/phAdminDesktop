@@ -23,6 +23,7 @@ interface WorkspaceProps {
   onAction: (command: string, label: string) => void;
   onNotify: (message: string) => void;
   onTestConnection: () => void;
+  onOpenFtp: () => void;
   onOpenRuns: () => void;
   onExecuteCommand: (command: string) => void;
   onStartDeploy: (restartPhp: boolean) => void;
@@ -62,6 +63,7 @@ export function Workspace({
   onAction,
   onNotify,
   onTestConnection,
+  onOpenFtp,
   onOpenRuns,
   onExecuteCommand,
   onStartDeploy,
@@ -149,6 +151,15 @@ export function Workspace({
           >
             <Icon name="box" size={14} />
             测试连接
+          </button>
+          <button
+            type="button"
+            className="button secondary"
+            title="两栏浏览本地与线上文件，上传文件到部署目录"
+            onClick={onOpenFtp}
+          >
+            <Icon name="upload" size={14} />
+            FTP
           </button>
           <div className="more-wrap">
             <button

@@ -271,6 +271,68 @@ export async function readRemoteProjectFile(
   return invoke<string>("read_remote_project_file", { deploymentId, path });
 }
 
+export interface FtpEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modified: number;
+}
+
+export interface FtpListing {
+  path: string;
+  parent: string | null;
+  entries: FtpEntry[];
+}
+
+export async function listLocalFtpDir(path: string): Promise<FtpListing> {
+  return invoke<FtpListing>("list_local_ftp_dir", { path });
+}
+
+export async function listRemoteFtpDir(
+  deploymentId: string,
+  path: string,
+): Promise<FtpListing> {
+  return invoke<FtpListing>("list_remote_ftp_dir", { deploymentId, path });
+}
+
+export interface UploadSummary {
+  uploaded: number;
+  skipped: number;
+  bytes: number;
+  destination: string;
+}
+
+export async function uploadFtpEntry(
+  deploymentId: string,
+  localPath: string,
+  remoteDir: string,
+): Promise<UploadSummary> {
+  return invoke<UploadSummary>("upload_ftp_entry", { deploymentId, localPath, remoteDir });
+}
+
+export async function downloadFtpEntry(
+  deploymentId: string,
+  remotePath: string,
+  localDir: string,
+  isDir: boolean,
+): Promise<string> {
+  return invoke<string>("download_ftp_entry", {
+    deploymentId,
+    remotePath,
+    localDir,
+    isDir,
+  });
+}
+
+export async function deleteFtpEntry(
+  deploymentId: string,
+  path: string,
+  isDir: boolean,
+): Promise<void> {
+  return invoke<void>("delete_ftp_entry", { deploymentId, path, isDir });
+}
+
 export interface ApplicationLogFile {
   name: string;
   size: number;

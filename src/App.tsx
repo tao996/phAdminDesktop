@@ -8,6 +8,7 @@ import { TerminalPanel } from "./components/TerminalPanel";
 import { RunsModal } from "./components/RunsModal";
 import { TemplateManager } from "./components/TemplateManager";
 import { AddProjectModal } from "./components/AddProjectModal";
+import { FtpBrowser } from "./components/FtpBrowser";
 import {
   CommandPalette,
   ServerModal,
@@ -195,11 +196,13 @@ function App() {
   const [showPalette, setShowPalette] = useState(boot.dialog === "command");
   const [showSettings, setShowSettings] = useState(boot.dialog === "settings");
   const [showRuns, setShowRuns] = useState(false);
+  const [ftpProjectId, setFtpProjectId] = useState<string | null>(null);
   const [runsVersion, setRunsVersion] = useState(0);
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
   const [workspaceReady, setWorkspaceReady] = useState(false);
 
   const activeProject = projectList.find((project) => project.id === activeId) ?? null;
+  const ftpProject = projectList.find((project) => project.id === ftpProjectId) ?? null;
   const server =
     servers.find((item) => item.id === (activeProject?.serverId ?? serverId)) ??
     servers[0] ??
@@ -1227,6 +1230,7 @@ function App() {
             onAction={handleExecuteCommand}
             onNotify={(message) => setToast({ id: Date.now(), message })}
             onTestConnection={handleTestConnection}
+            onOpenFtp={() => activeProject && setFtpProjectId(activeProject.id)}
             onOpenRuns={() => setShowRuns(true)}
             onExecuteCommand={handleExecuteCommand}
             onStartDeploy={handleStartDeploy}
@@ -1304,6 +1308,10 @@ function App() {
           onClose={() => setShowRuns(false)}
           onNotify={(message) => setToast({ id: Date.now(), message })}
         />
+      )}
+
+      {ftpProject && (
+        <FtpBrowser project={ftpProject} onClose={() => setFtpProjectId(null)} />
       )}
 
       {showSettings && (

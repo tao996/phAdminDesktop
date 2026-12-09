@@ -2665,21 +2665,28 @@ select:focus-visible,
   color: var(--faint);
 }
 
+/* 不用 flex：flex 子项在复制选区时会被序列化成多行，改用行内排版 + 悬挂缩进。 */
 .terminal-line {
-  display: flex;
-  gap: 8px;
+  display: block;
+  padding-left: 108px;
+  text-indent: -108px;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .terminal-time {
-  flex: 0 0 58px;
+  display: inline-block;
+  width: 58px;
+  margin-right: 8px;
+  text-indent: 0;
   color: #3f4c61;
 }
 
 .terminal-level {
+  display: inline-block;
   width: 34px;
-  flex: 0 0 34px;
+  margin-right: 8px;
+  text-indent: 0;
   color: var(--faint);
   font-size: 9px;
 }
@@ -3236,6 +3243,244 @@ select:focus-visible,
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* ---------------- FTP browser ---------------- */
+
+.ftp-modal {
+  display: flex;
+  width: min(1080px, calc(100vw - 48px));
+  height: min(720px, calc(100vh - 64px));
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ftp-subtitle {
+  display: block;
+  margin-top: 4px;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.ftp-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ftp-columns {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  border-bottom: 1px solid var(--border);
+  background: var(--border);
+}
+
+.ftp-pane {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  background: #0d131d;
+}
+
+.ftp-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 6px;
+}
+
+.ftp-pane-title strong {
+  display: block;
+  color: var(--text);
+  font-size: 11px;
+}
+
+.ftp-pane-title span {
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.ftp-toolbar {
+  display: flex;
+  gap: 4px;
+}
+
+.ftp-toolbar .icon-button {
+  width: 24px;
+  height: 24px;
+}
+
+.ftp-path {
+  display: flex;
+  height: 30px;
+  align-items: center;
+  gap: 6px;
+  margin: 0 12px 8px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0b0f17;
+  color: var(--faint);
+}
+
+.ftp-path input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10px;
+  outline: none;
+}
+
+.ftp-path input::placeholder {
+  color: var(--faint);
+}
+
+.ftp-list {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 8px 8px;
+}
+
+.ftp-entry {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ftp-entry:hover {
+  background: rgba(91, 140, 255, 0.08);
+  color: var(--text);
+}
+
+.ftp-entry.dir {
+  color: #9fb3ce;
+}
+
+.ftp-entry.selected {
+  border-color: var(--accent);
+  background: rgba(91, 140, 255, 0.14);
+  color: var(--text);
+}
+
+.ftp-entry-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ftp-entry-size {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.ftp-empty,
+.ftp-error {
+  padding: 14px 8px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.ftp-error {
+  color: var(--red);
+  white-space: pre-wrap;
+}
+
+.ftp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+}
+
+.ftp-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ftp-status.error {
+  color: var(--red);
+}
+
+.ftp-sync {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: 4px;
+  color: var(--faint);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.ftp-context-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 120px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: #111722;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.ftp-context-menu button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ftp-context-menu button:hover:not(:disabled) {
+  background: rgba(91, 140, 255, 0.14);
+}
+
+.ftp-context-menu button.danger {
+  color: var(--red);
+}
+
+.ftp-context-menu button.danger:hover:not(:disabled) {
+  background: rgba(255, 105, 105, 0.12);
+}
+
+.ftp-context-menu button:disabled {
+  color: var(--faint);
+  cursor: default;
 }
 
 /* ---------------- Config preview ---------------- */
