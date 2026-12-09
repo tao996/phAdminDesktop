@@ -4737,6 +4737,18 @@ select:focus-visible,
   white-space: nowrap;
 }
 
+.plan-token-main code.plan-command {
+  color: var(--muted);
+  white-space: normal;
+  word-break: break-all;
+}
+
+.plan-token-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
 .plan-card {
   display: flex;
   flex-direction: column;

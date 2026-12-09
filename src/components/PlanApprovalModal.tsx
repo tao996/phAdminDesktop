@@ -153,22 +153,36 @@ export function PlanApprovalModal({
 
         {Object.keys(tokens).length > 0 && (
           <div className="plan-tokens">
-            {Object.entries(tokens).map(([planId, token]) => (
-              <div className="plan-token" key={planId}>
-                <div className="plan-token-main">
-                  <span className="muted-caption">已批准 · {planId}</span>
-                  <code>{token}</code>
+            {Object.entries(tokens).map(([planId, token]) => {
+              const command = `phadmin-cli apply ${planId} --approval ${token}`;
+              return (
+                <div className="plan-token" key={planId}>
+                  <div className="plan-token-main">
+                    <span className="muted-caption">已批准 · {planId}</span>
+                    <code>{token}</code>
+                    <code className="plan-command">{command}</code>
+                  </div>
+                  <div className="plan-token-actions">
+                    <button
+                      type="button"
+                      className="mini-button"
+                      onClick={() => void copy(token)}
+                    >
+                      <Icon name="copy" size={11} />
+                      复制 token
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-button"
+                      onClick={() => void copy(command)}
+                    >
+                      <Icon name="copy" size={11} />
+                      复制命令
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="mini-button"
-                  onClick={() => void copy(token)}
-                >
-                  <Icon name="copy" size={11} />
-                  复制
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
