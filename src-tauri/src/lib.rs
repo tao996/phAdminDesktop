@@ -1,3 +1,4 @@
+mod audit;
 mod cli;
 mod commands;
 mod config_apply;
@@ -10,10 +11,13 @@ mod diagnostic_tools;
 mod diagnostics;
 mod env_vars;
 mod environment;
+mod ftp_browser;
 mod host_nginx;
+mod lock;
 mod models;
 mod project_create;
 mod project_ops;
+mod redact;
 mod render;
 mod runner;
 mod secrets;
@@ -34,6 +38,21 @@ pub struct AppState {
     pub syncs: Mutex<HashSet<String>>,
     pub secrets: Arc<dyn secrets::SecretStore>,
     pub tunnels: Mutex<HashMap<String, project_ops::Tunnel>>,
+}
+
+impl AppState {
+    /// GUI 与 CLI 共用同一套进程状态；锁和任务队列仍在进程内，
+    /// 跨进程互斥由 SQLite 的 deployment 锁负责。
+    pub fn new(connection: Connection) -> Self {
+        Self {
+            db: Mutex::new(connection),
+            runs: Mutex::new(HashMap::new()),
+            canceled: Mutex::new(HashSet::new()),
+            syncs: Mutex::new(HashSet::new()),
+            secrets: secrets::system_store(),
+            tunnels: Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 /// 控制台诊断入口，供 phadmin-cli 复用同一套数据库/SSH/脱敏逻辑。
@@ -63,14 +82,7 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let connection = db::open(&data_dir.join("phadmin.db"))?;
-            app.manage(AppState {
-                db: Mutex::new(connection),
-                runs: Mutex::new(HashMap::new()),
-                canceled: Mutex::new(HashSet::new()),
-                syncs: Mutex::new(HashSet::new()),
-                secrets: secrets::system_store(),
-                tunnels: Mutex::new(HashMap::new()),
-            });
+            app.manage(AppState::new(connection));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -97,9 +109,14 @@ pub fn run() {
             commands::set_local_repo_path,
             commands::set_deployment_status,
             commands::recreate_service,
-            services::ensure_services,
+            services::containers::ensure_services,
             commands::upload_project_file,
             commands::read_remote_project_file,
+            ftp_browser::list_local_ftp_dir,
+            ftp_browser::list_remote_ftp_dir,
+            ftp_browser::upload_ftp_entry,
+            ftp_browser::download_ftp_entry,
+            ftp_browser::delete_ftp_entry,
             commands::list_application_logs,
             commands::read_application_log,
             commands::prune_application_logs,

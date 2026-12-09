@@ -12,6 +12,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::AppState;
+use crate::redact;
 
 static RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -332,6 +333,48 @@ pub(crate) fn upload_dir_to_target(
     scp_target(target, local_path, remote_path, true)
 }
 
+/// 从目标机下载文件或目录到本地目录；目录用 `scp -r`。
+pub(crate) fn download_from_target(
+    target: &Target,
+    remote_path: &str,
+    local_dir: &Path,
+    recursive: bool,
+) -> Result<(), String> {
+    if target.kind == "filesystem" {
+        return Err("本地目标不需要 scp 下载".to_string());
+    }
+    let user = if target.username.trim().is_empty() {
+        "root"
+    } else {
+        target.username.trim()
+    };
+    let mut command = Command::new("scp");
+    if recursive {
+        command.arg("-r");
+    }
+    command
+        .arg("-o")
+        .arg("StrictHostKeyChecking=accept-new")
+        .arg("-P")
+        .arg(target.port.to_string());
+    configure_auth(&mut command, target)?;
+    if !target.key_path.trim().is_empty() {
+        command.arg("-i").arg(target.key_path.trim());
+    }
+    command
+        .arg(format!("{user}@{}:{remote_path}", target.host.trim()))
+        .arg(local_dir);
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("下载失败: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("下载失败: {}", stderr.trim()));
+    }
+    Ok(())
+}
+
 /// 通过临时文件把文本内容推到目标机；调用方负责保证目录存在。
 pub(crate) fn upload_text_to_target(
     target: &Target,
@@ -593,6 +636,7 @@ fn stream_pipe<R: Read + Send + 'static>(
     std::thread::spawn(move || {
         let reader = BufReader::new(reader);
         for line in reader.lines().map_while(Result::ok) {
+            let line = redact::text(&line);
             if let Ok(mut file) = log.lock() {
                 let _ = writeln!(file, "[{stream}] {line}");
             }
@@ -632,8 +676,8 @@ pub fn run_command(
         let target = load_target(&connection, &deployment_id)?;
         let run_id = next_run_id();
         let (log_path, log) = create_run_log(&app, &run_id)?;
-        let args_json =
-            serde_json::to_string(&args).map_err(|error| format!("参数编码失败: {error}"))?;
+        let args_json = serde_json::to_string(&redact::args(&program, &args))
+            .map_err(|error| format!("参数编码失败: {error}"))?;
         connection
             .execute(
                 "INSERT INTO runs
@@ -652,7 +696,7 @@ pub fn run_command(
                 let _ = connection.execute(
                     "UPDATE runs SET status = 'failed', ended_at = datetime('now'), error_summary = ?1
                      WHERE id = ?2",
-                    params![&error, &run_id],
+                    params![redact::text(&error), &run_id],
                 );
             }
             return Err(error);
@@ -671,7 +715,7 @@ pub fn run_command(
                 let _ = connection.execute(
                     "UPDATE runs SET status = 'failed', ended_at = datetime('now'), error_summary = ?1
                      WHERE id = ?2",
-                    params![format!("启动进程失败: {error}"), &run_id],
+                    params![redact::text(&format!("启动进程失败: {error}")), &run_id],
                 );
             }
             return Err(format!("启动进程失败: {error}"));

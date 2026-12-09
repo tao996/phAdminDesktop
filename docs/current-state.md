@@ -532,3 +532,13 @@ cargo fmt --check
   - 发布配置
   - 移除配置
   - 环境检查
+
+## AI 发布控制面 M0（2026-12-09）
+
+- 新增 SQLite 跨进程 `deployment_locks`：部署开始时获取、结束时释放；过期锁可被抢占，同一 owner 可续期；
+- 新增 `redact`：`runs.args_json`、运行日志/事件、部署错误摘要写入前脱敏（密码 / token / Bearer / 私钥 / MySQL `-p`）；
+- 新增 `audit_events` 与 `audit.rs`：`deploy.start` / `deploy.finish` 已写入审计；
+- 新增 `plans` / `approvals` / `releases` / `deployment_policies` 表与 `settings.schema_version=2`；
+- `services.rs` 拆为 `services/containers.rs` 与 `services/database.rs`，数据库备份/恢复逻辑可由 CLI 复用；
+- `phadmin-cli` 新增 `schema`、`db backups`、`db backup`（备份只写本地文件，不改线上）；
+- 验证：`cargo test --lib` 82 passed；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 通过。

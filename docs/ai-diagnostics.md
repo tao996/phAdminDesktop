@@ -30,6 +30,13 @@ src-tauri/target/debug/phadmin-cli.exe
 ```powershell
 .\phadmin-cli.cmd projects
 
+# 数据库 schema 版本（与桌面端是否一致）
+.\phadmin-cli.cmd schema
+
+# 本地备份列表 / 立即备份（只写本地备份文件，不改线上）
+.\phadmin-cli.cmd db backups yihe
+.\phadmin-cli.cmd db backup yihe
+
 # 给 AI 用的结构化输出
 .\phadmin-cli.cmd error yihe --format json
 
@@ -81,6 +88,7 @@ src-tauri/target/debug/phadmin-cli.exe
 - 输出前脱敏 `password/passwd/token/secret/authorization/cookie/Bearer`；
 - 不输出 `.env` 内容、SSH 密码、私钥；
 - CLI 没有部署、重启、写文件、执行 SQL 的命令；
+- `db backup` 只读取线上数据库并写本地备份文件，不修改服务器或数据库；
 - 修复仍由用户在桌面端或终端确认后执行。
 
 ## 当前限制

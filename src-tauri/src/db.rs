@@ -11,6 +11,9 @@ use crate::models::{
 #[cfg(test)]
 const SEED_JSON: &str = include_str!("../seed.json");
 
+/// SQLite schema 版本；CLI 写操作必须与桌面端保持一致。
+pub const SCHEMA_VERSION: i64 = 2;
+
 pub struct DiagnosticDeployment {
     pub project_name: String,
     pub server_name: String,
@@ -291,6 +294,78 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
             error_summary TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS deployment_locks (
+            deployment_id TEXT PRIMARY KEY REFERENCES deployments(id) ON DELETE CASCADE,
+            owner         TEXT NOT NULL,
+            run_id        TEXT NOT NULL DEFAULT '',
+            acquired_at   INTEGER NOT NULL,
+            expires_at    INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS plans (
+            id            TEXT PRIMARY KEY,
+            deployment_id TEXT NOT NULL REFERENCES deployments(id) ON DELETE CASCADE,
+            kind          TEXT NOT NULL,
+            payload_json  TEXT NOT NULL DEFAULT '{}',
+            diff_hash     TEXT NOT NULL DEFAULT '',
+            risk          TEXT NOT NULL DEFAULT 'low',
+            status        TEXT NOT NULL DEFAULT 'pending'
+                          CHECK (status IN ('pending','approved','running','succeeded','failed','rejected','expired')),
+            created_by    TEXT NOT NULL DEFAULT '',
+            created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+            expires_at    INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS approvals (
+            id          TEXT PRIMARY KEY,
+            plan_id     TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+            token_hash  TEXT NOT NULL,
+            approved_by TEXT NOT NULL DEFAULT '',
+            approved_at TEXT NOT NULL DEFAULT (datetime('now')),
+            expires_at  INTEGER NOT NULL DEFAULT 0,
+            consumed_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS releases (
+            id                TEXT PRIMARY KEY,
+            deployment_id     TEXT NOT NULL REFERENCES deployments(id) ON DELETE CASCADE,
+            commit_sha        TEXT NOT NULL DEFAULT '',
+            bundle_hash       TEXT NOT NULL DEFAULT '',
+            config_hash       TEXT NOT NULL DEFAULT '',
+            migration_version TEXT NOT NULL DEFAULT '',
+            image_tag         TEXT NOT NULL DEFAULT '',
+            status            TEXT NOT NULL DEFAULT 'pending',
+            created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS audit_events (
+            id            TEXT PRIMARY KEY,
+            actor         TEXT NOT NULL DEFAULT '',
+            action        TEXT NOT NULL,
+            deployment_id TEXT NOT NULL DEFAULT '',
+            plan_id       TEXT NOT NULL DEFAULT '',
+            run_id        TEXT NOT NULL DEFAULT '',
+            detail_json   TEXT NOT NULL DEFAULT '{}',
+            created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS deployment_policies (
+            deployment_id      TEXT PRIMARY KEY REFERENCES deployments(id) ON DELETE CASCADE,
+            allow_json         TEXT NOT NULL DEFAULT '[\"read\",\"plan\"]',
+            approval_level     TEXT NOT NULL DEFAULT 'always',
+            maintenance_window TEXT NOT NULL DEFAULT '',
+            updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_plans_deployment
+            ON plans(deployment_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_approvals_plan
+            ON approvals(plan_id);
+        CREATE INDEX IF NOT EXISTS idx_releases_deployment
+            ON releases(deployment_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_events_deployment
+            ON audit_events(deployment_id, created_at DESC);
+
         CREATE INDEX IF NOT EXISTS idx_sync_items_deployment
             ON sync_items(deployment_id, sort);
         CREATE INDEX IF NOT EXISTS idx_runs_deployment_started
@@ -335,7 +410,25 @@ pub(crate) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "CREATE INDEX IF NOT EXISTS idx_runs_deploy_run
             ON runs(deploy_run_id, started_at);",
     )?;
+    connection.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', ?1)",
+        [SCHEMA_VERSION.to_string()],
+    )?;
     Ok(())
+}
+
+/// 读取数据库 schema 版本（旧库可能没有）。
+pub fn schema_version(connection: &Connection) -> Result<i64, String> {
+    connection
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'schema_version'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取 schema 版本失败: {error}"))?
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| "数据库缺少 schema 版本，请先启动一次 PhAdmin Desktop".to_string())
 }
 
 fn ensure_column(

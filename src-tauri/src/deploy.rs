@@ -124,6 +124,7 @@ fn finish_deploy(
     status: &str,
     error: Option<String>,
 ) {
+    let error = error.map(|error| crate::redact::text(&error));
     let state = app.state::<AppState>();
     if let Ok(connection) = state.db.lock() {
         let _ = connection.execute(
@@ -142,6 +143,18 @@ fn finish_deploy(
              SET status = ?1, last_deploy = datetime('now'), updated_at = datetime('now')
              WHERE id = ?2",
             params![deployment_status, deployment_id],
+        );
+        let _ = crate::lock::release(&connection, deployment_id, deploy_run_id);
+        let _ = crate::audit::record(
+            &connection,
+            crate::audit::AuditEvent {
+                actor: "gui",
+                action: "deploy.finish",
+                deployment_id,
+                plan_id: "",
+                run_id: deploy_run_id,
+                detail: serde_json::json!({"status": status, "error": error.clone()}),
+            },
         );
     }
     let _ = app.emit(
@@ -371,6 +384,13 @@ pub fn start_deploy(
         if running > 0 {
             return Err("该项目已有部署正在进行".to_string());
         }
+        crate::lock::acquire(
+            &connection,
+            &deployment_id,
+            &deploy_run_id,
+            &deploy_run_id,
+            crate::lock::DEFAULT_TTL_SECONDS,
+        )?;
         connection
             .execute(
                 "INSERT INTO deploy_runs (id, deployment_id, status, plan_json)
@@ -378,6 +398,17 @@ pub fn start_deploy(
                 params![&deploy_run_id, &deployment_id, plan_json],
             )
             .map_err(|error| format!("创建部署记录失败: {error}"))?;
+        let _ = crate::audit::record(
+            &connection,
+            crate::audit::AuditEvent {
+                actor: "gui",
+                action: "deploy.start",
+                deployment_id: &deployment_id,
+                plan_id: "",
+                run_id: &deploy_run_id,
+                detail: serde_json::json!({"steps": steps.len(), "restartPhp": restart_php}),
+            },
+        );
     }
 
     let app_for_thread = app.clone();

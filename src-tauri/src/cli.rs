@@ -6,11 +6,15 @@ use chrono::{DateTime, Local};
 
 use crate::db;
 use crate::diagnostics::{self, DiagnosticReport};
+use crate::{AppState, services};
 
 const HELP: &str = r#"PhAdmin Desktop 诊断命令行
 
 用法:
   phadmin-cli projects
+  phadmin-cli schema
+  phadmin-cli db backups <项目>
+  phadmin-cli db backup <项目>
   phadmin-cli diagnose <项目或部署ID> [--format markdown|json] [--output 文件]
   phadmin-cli error <项目或部署ID>     diagnose 的别名
   phadmin-cli logs <项目> [--source app|php|nginx|nginx-error]
@@ -87,6 +91,85 @@ fn project_list() -> Result<String, String> {
         ));
     }
     Ok(output)
+}
+
+fn schema_info() -> Result<String, String> {
+    let path = database_path()?;
+    if !path.is_file() {
+        return Err(format!(
+            "数据库不存在: {}\n请先启动一次 PhAdmin Desktop",
+            path.display()
+        ));
+    }
+    let connection =
+        db::open_read_only(&path).map_err(|error| format!("打开数据库失败: {error}"))?;
+    match db::schema_version(&connection) {
+        Ok(version) => Ok(format!(
+            "数据库 schema 版本: {version}\nCLI 期望版本: {}\n状态: {}",
+            db::SCHEMA_VERSION,
+            if version == db::SCHEMA_VERSION {
+                "一致"
+            } else {
+                "不一致，请先启动桌面端完成升级"
+            }
+        )),
+        Err(_) => Ok(format!(
+            "数据库 schema 版本: 未知（旧库）\nCLI 期望版本: {}\n状态: 请先启动桌面端完成升级",
+            db::SCHEMA_VERSION
+        )),
+    }
+}
+
+fn open_cli_state() -> Result<AppState, String> {
+    let path = database_path()?;
+    if !path.is_file() {
+        return Err(format!(
+            "数据库不存在: {}\n请先启动一次 PhAdmin Desktop",
+            path.display()
+        ));
+    }
+    let connection =
+        db::open_read_only(&path).map_err(|error| format!("打开数据库失败: {error}"))?;
+    let version = db::schema_version(&connection)?;
+    if version != db::SCHEMA_VERSION {
+        return Err(format!(
+            "数据库 schema 版本不一致（数据库 {version}，CLI {}），请先启动桌面端完成升级",
+            db::SCHEMA_VERSION
+        ));
+    }
+    Ok(AppState::new(connection))
+}
+
+fn run_db(args: &[String]) -> Result<(), String> {
+    let usage = "用法: phadmin-cli db backups|backup <项目>";
+    let action = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    let target = args
+        .get(1)
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    let data_dir = app_data_dir()?;
+    match action {
+        "backups" => {
+            let entries = services::database::list_backups(&data_dir, target)?;
+            if entries.is_empty() {
+                println!("暂无备份");
+            }
+            for entry in entries {
+                println!("{}\t{}\t{}", entry.name, entry.bytes, entry.path);
+            }
+            Ok(())
+        }
+        "backup" => {
+            let state = open_cli_state()?;
+            let result = services::database::backup(&state, &data_dir, target)?;
+            println!("{}\t{}", result.path, result.bytes);
+            Ok(())
+        }
+        other => Err(format!("未知 db 操作: {other}\n{usage}")),
+    }
 }
 
 fn resolve_deployment(connection: &rusqlite::Connection, query: &str) -> Result<String, String> {
@@ -332,6 +415,8 @@ pub fn run() -> Result<(), String> {
     let rest = &args[1..];
     match command.as_str() {
         "projects" => print!("{}", project_list()?),
+        "schema" => print!("{}", schema_info()?),
+        "db" => run_db(rest)?,
         "diagnose" | "error" => run_diagnose(rest)?,
         "logs" => run_logs(rest)?,
         "containers" => run_containers(rest)?,

@@ -441,3 +441,86 @@ CREATE INDEX idx_runs_deployment_started ON runs(deployment_id, started_at DESC)
 ## deployment_files
 
 `deployment_files(deployment_id, path, content, updated_at)` 保存文件预览中用户手动保存的最终内容；主键 `(deployment_id, path)`，随 deployment 级联删除。生成配置时优先使用覆盖内容。
+
+---
+
+## AI 发布控制面（M0）
+
+`schema_version` 存在 `settings`（当前为 `2`），CLI 写操作必须与桌面端一致。
+
+```sql
+-- 跨进程 deployment 写锁
+CREATE TABLE deployment_locks (
+  deployment_id TEXT PRIMARY KEY REFERENCES deployments(id) ON DELETE CASCADE,
+  owner         TEXT NOT NULL,
+  run_id        TEXT NOT NULL DEFAULT '',
+  acquired_at   INTEGER NOT NULL,   -- Unix 秒
+  expires_at    INTEGER NOT NULL
+);
+
+-- AI 生成的不可变计划
+CREATE TABLE plans (
+  id            TEXT PRIMARY KEY,
+  deployment_id TEXT NOT NULL REFERENCES deployments(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL,
+  payload_json  TEXT NOT NULL DEFAULT '{}',
+  diff_hash     TEXT NOT NULL DEFAULT '',
+  risk          TEXT NOT NULL DEFAULT 'low',
+  status        TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending','approved','running','succeeded','failed','rejected','expired')),
+  created_by    TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at    INTEGER NOT NULL DEFAULT 0
+);
+
+-- 一次性审批 token（只存哈希）
+CREATE TABLE approvals (
+  id          TEXT PRIMARY KEY,
+  plan_id     TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  token_hash  TEXT NOT NULL,
+  approved_by TEXT NOT NULL DEFAULT '',
+  approved_at TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at  INTEGER NOT NULL DEFAULT 0,
+  consumed_at TEXT
+);
+
+-- 可回滚的发布版本
+CREATE TABLE releases (
+  id                TEXT PRIMARY KEY,
+  deployment_id     TEXT NOT NULL REFERENCES deployments(id) ON DELETE CASCADE,
+  commit_sha        TEXT NOT NULL DEFAULT '',
+  bundle_hash       TEXT NOT NULL DEFAULT '',
+  config_hash       TEXT NOT NULL DEFAULT '',
+  migration_version TEXT NOT NULL DEFAULT '',
+  image_tag         TEXT NOT NULL DEFAULT '',
+  status            TEXT NOT NULL DEFAULT 'pending',
+  created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 审计
+CREATE TABLE audit_events (
+  id            TEXT PRIMARY KEY,
+  actor         TEXT NOT NULL DEFAULT '',
+  action        TEXT NOT NULL,
+  deployment_id TEXT NOT NULL DEFAULT '',
+  plan_id       TEXT NOT NULL DEFAULT '',
+  run_id        TEXT NOT NULL DEFAULT '',
+  detail_json   TEXT NOT NULL DEFAULT '{}',
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 每个 deployment 的能力/审批策略
+CREATE TABLE deployment_policies (
+  deployment_id      TEXT PRIMARY KEY REFERENCES deployments(id) ON DELETE CASCADE,
+  allow_json         TEXT NOT NULL DEFAULT '["read","plan"]',
+  approval_level     TEXT NOT NULL DEFAULT 'always',
+  maintenance_window TEXT NOT NULL DEFAULT '',
+  updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
+);
+```
+
+索引：`plans(deployment_id, created_at DESC)`、`approvals(plan_id)`、
+`releases(deployment_id, created_at DESC)`、`audit_events(deployment_id, created_at DESC)`。
+
+锁语义：`expires_at <= now` 可被抢占；同一 `owner` 可续期；释放时校验 `owner`。
+GUI 部署以 `deploy_run_id` 作为 owner。
