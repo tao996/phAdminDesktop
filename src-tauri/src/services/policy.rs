@@ -3,9 +3,9 @@
 //! 策略存在 `deployment_policies.policy_json`；缺失或字段缺省时使用安全默认值。
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeployPolicy {
     /// 部署失败时是否恢复本次上传前的配置。
@@ -50,11 +50,57 @@ pub fn load(connection: &Connection, deployment_id: &str) -> Result<DeployPolicy
     Ok(raw.as_deref().map(parse).unwrap_or_default())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentPolicyView {
+    pub deployment_id: String,
+    pub project_name: String,
+    pub server_name: String,
+    pub policy: DeployPolicy,
+}
+
+/// 所有部署的策略；没有配置过的用默认值。
+pub fn list_all(connection: &Connection) -> Result<Vec<DeploymentPolicyView>, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT d.id, p.name, s.name, COALESCE(dp.policy_json, '{}')
+             FROM deployments d
+             JOIN projects p ON p.id = d.project_id
+             JOIN servers s ON s.id = d.server_id
+             LEFT JOIN deployment_policies dp ON dp.deployment_id = d.id
+             ORDER BY p.name, s.name",
+        )
+        .map_err(|error| format!("读取部署策略失败: {error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(DeploymentPolicyView {
+                deployment_id: row.get(0)?,
+                project_name: row.get(1)?,
+                server_name: row.get(2)?,
+                policy: parse(&row.get::<_, String>(3)?),
+            })
+        })
+        .map_err(|error| format!("读取部署策略失败: {error}"))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| format!("读取部署策略失败: {error}"))
+}
+
 pub fn save(
     connection: &Connection,
     deployment_id: &str,
     policy: &DeployPolicy,
 ) -> Result<(), String> {
+    let exists: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM deployments WHERE id = ?1",
+            [deployment_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("检查部署失败: {error}"))?;
+    if exists.is_none() {
+        return Err(format!("部署不存在: {deployment_id}"));
+    }
     let json =
         serde_json::to_string(policy).map_err(|error| format!("编码部署策略失败: {error}"))?;
     connection
@@ -131,5 +177,27 @@ mod tests {
                 .expect("load")
                 .rollback_config_on_failure
         );
+    }
+
+    #[test]
+    fn lists_all_deployments_with_defaults() {
+        let connection = connection();
+        let rows = list_all(&connection).expect("list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].deployment_id, "deploy-1");
+        assert!(!rows[0].policy.auto_approve_ai);
+
+        save(
+            &connection,
+            "deploy-1",
+            &DeployPolicy {
+                auto_approve_ai: true,
+                ..Default::default()
+            },
+        )
+        .expect("save");
+        let rows = list_all(&connection).expect("list");
+        assert!(rows[0].policy.auto_approve_ai);
+        assert!(save(&connection, "missing", &DeployPolicy::default()).is_err());
     }
 }

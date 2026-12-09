@@ -4987,3 +4987,16 @@ select:focus-visible,
   background: rgba(91, 140, 255, 0.12);
   color: #8caeff;
 }
+
+.policy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.policy-row input {
+  accent-color: var(--accent);
+}

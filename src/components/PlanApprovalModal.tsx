@@ -5,15 +5,19 @@ import {
   canUseTauri,
   createRollbackPlan,
   listAuditEvents,
+  listDeployPolicies,
   listPlans,
   loadWorkspace,
   rejectPlan,
+  saveDeployPolicy,
   type AuditRecord,
+  type DeployPolicy,
+  type DeploymentPolicyView,
   type PlanRecord,
 } from "../api/workspace";
 import { Icon } from "./Icon";
 
-type PlanTab = "pending" | "active" | "history" | "audit";
+type PlanTab = "pending" | "active" | "history" | "audit" | "policy";
 const PLAN_TABS = ["pending", "active", "history"] as const;
 type PlanStatusTab = (typeof PLAN_TABS)[number];
 
@@ -252,6 +256,10 @@ export function PlanApprovalModal({
   const [auditEvents, setAuditEvents] = useState<AuditRecord[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
+  const [policies, setPolicies] = useState<DeploymentPolicyView[]>([]);
+  const [policyLoading, setPolicyLoading] = useState(false);
+  const [policyError, setPolicyError] = useState<string | null>(null);
+  const [savingPolicy, setSavingPolicy] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -305,6 +313,26 @@ export function PlanApprovalModal({
       })
       .finally(() => {
         if (!cancelled) setAuditLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, reloadKey]);
+
+  useEffect(() => {
+    if (tab !== "policy" || !canUseTauri()) return;
+    let cancelled = false;
+    setPolicyLoading(true);
+    setPolicyError(null);
+    void listDeployPolicies()
+      .then((data) => {
+        if (!cancelled) setPolicies(data);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) setPolicyError(messageOf(reason));
+      })
+      .finally(() => {
+        if (!cancelled) setPolicyLoading(false);
       });
     return () => {
       cancelled = true;
@@ -409,7 +437,10 @@ export function PlanApprovalModal({
       (plan) => !["pending", "approved", "running"].includes(plan.status),
     ),
   };
-  const visiblePlans = tab === "audit" ? [] : byTab[tab];
+  const visiblePlans: PlanRecord[] =
+    tab === "pending" || tab === "active" || tab === "history"
+      ? byTab[tab]
+      : [];
 
   const handleRollback = async (plan: PlanRecord) => {
     if (!window.confirm(`为 ${plan.deploymentId} 创建回滚计划？创建后仍需批准。`)) {
@@ -425,6 +456,28 @@ export function PlanApprovalModal({
       onNotify(messageOf(reason));
     } finally {
       setCreatingRollback(null);
+    }
+  };
+
+  const updatePolicy = (deploymentId: string, patch: Partial<DeployPolicy>) => {
+    setPolicies((current) =>
+      current.map((row) =>
+        row.deploymentId === deploymentId
+          ? { ...row, policy: { ...row.policy, ...patch } }
+          : row,
+      ),
+    );
+  };
+
+  const savePolicy = async (row: DeploymentPolicyView) => {
+    setSavingPolicy(row.deploymentId);
+    try {
+      await saveDeployPolicy(row.deploymentId, row.policy);
+      onNotify(`已保存 ${row.projectName} 的策略`);
+    } catch (reason) {
+      onNotify(messageOf(reason));
+    } finally {
+      setSavingPolicy(null);
     }
   };
 
@@ -477,6 +530,7 @@ export function PlanApprovalModal({
               ["active", `执行中 ${byTab.active.length}`],
               ["history", `历史 ${byTab.history.length}`],
               ["audit", "审计"],
+              ["policy", "策略"],
             ] as [PlanTab, string][]
           ).map(([value, label]) => (
             <button
@@ -545,7 +599,80 @@ export function PlanApprovalModal({
         )}
 
         <div className="runs-body">
-          {tab === "audit" ? (
+          {tab === "policy" ? (
+            <>
+              {policyLoading && (
+                <div className="runs-empty">正在读取部署策略…</div>
+              )}
+              {!policyLoading && policyError && (
+                <div className="runs-empty error">{policyError}</div>
+              )}
+              {!policyLoading && !policyError && policies.length === 0 && (
+                <div className="runs-empty">还没有部署。</div>
+              )}
+              {!policyLoading &&
+                !policyError &&
+                policies.some((row) => row.policy.autoApproveAi) && (
+                  <div className="database-notice">
+                    autoApproveAi 已开启：仅用于测试 / 虚拟机部署，AI
+                    可在无需 GUI 点击的情况下取得一次性 token。
+                  </div>
+                )}
+              {!policyLoading &&
+                !policyError &&
+                policies.map((row) => (
+                  <div className="plan-card" key={row.deploymentId}>
+                    <div className="plan-head">
+                      <strong>{row.projectName}</strong>
+                      <span className="run-id">{row.serverName}</span>
+                    </div>
+                    <div className="plan-meta">
+                      <span>部署：{row.deploymentId}</span>
+                    </div>
+                    <label className="policy-row">
+                      <input
+                        type="checkbox"
+                        checked={row.policy.rollbackConfigOnFailure}
+                        onChange={(event) =>
+                          updatePolicy(row.deploymentId, {
+                            rollbackConfigOnFailure: event.target.checked,
+                          })
+                        }
+                      />
+                      <span>部署失败时回滚本次上传的配置</span>
+                    </label>
+                    <label className="policy-row">
+                      <input
+                        type="checkbox"
+                        checked={row.policy.autoApproveAi}
+                        onChange={(event) =>
+                          updatePolicy(row.deploymentId, {
+                            autoApproveAi: event.target.checked,
+                          })
+                        }
+                      />
+                      <span>
+                        允许 AI 自动批准计划并获取一次性 token（仅测试 /
+                        虚拟机）
+                      </span>
+                    </label>
+                    <div className="plan-actions">
+                      <button
+                        type="button"
+                        className="mini-button"
+                        disabled={savingPolicy === row.deploymentId}
+                        onClick={() => void savePolicy(row)}
+                      >
+                        <Icon name="check" size={11} />
+                        {savingPolicy === row.deploymentId
+                          ? "保存中…"
+                          : "保存策略"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </>
+          ) : tab === "audit" ? (
             <>
               {auditLoading && <div className="runs-empty">正在读取审计事件…</div>}
               {!auditLoading && auditError && (

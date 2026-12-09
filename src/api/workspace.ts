@@ -1038,6 +1038,29 @@ export async function listAuditEvents(
   });
 }
 
+export interface DeployPolicy {
+  rollbackConfigOnFailure: boolean;
+  autoApproveAi: boolean;
+}
+
+export interface DeploymentPolicyView {
+  deploymentId: string;
+  projectName: string;
+  serverName: string;
+  policy: DeployPolicy;
+}
+
+export async function listDeployPolicies(): Promise<DeploymentPolicyView[]> {
+  return invoke<DeploymentPolicyView[]>("list_deploy_policies");
+}
+
+export async function saveDeployPolicy(
+  deploymentId: string,
+  policy: DeployPolicy,
+): Promise<void> {
+  return invoke<void>("save_deploy_policy", { deploymentId, policy });
+}
+
 export async function approvePlan(planId: string, token: string): Promise<string> {
   return invoke<string>("approve_plan", { planId, token });
 }

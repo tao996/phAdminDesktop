@@ -50,6 +50,30 @@ pub fn list_audit_events(
 }
 
 #[tauri::command]
+pub fn list_deploy_policies(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::services::policy::DeploymentPolicyView>, String> {
+    let connection = state
+        .db
+        .lock()
+        .map_err(|error| format!("数据库连接被占用: {error}"))?;
+    crate::services::policy::list_all(&connection)
+}
+
+#[tauri::command]
+pub fn save_deploy_policy(
+    state: State<'_, AppState>,
+    deployment_id: String,
+    policy: crate::services::policy::DeployPolicy,
+) -> Result<(), String> {
+    let connection = state
+        .db
+        .lock()
+        .map_err(|error| format!("数据库连接被占用: {error}"))?;
+    crate::services::policy::save(&connection, &deployment_id, &policy)
+}
+
+#[tauri::command]
 pub fn approve_plan(
     state: State<'_, AppState>,
     plan_id: String,
