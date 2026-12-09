@@ -1211,7 +1211,6 @@ function App() {
         onEditServer={(serverId) => setServerDialog({ serverId })}
         onAddServer={() => setServerDialog({})}
         onOpenTemplates={() => setShowTemplates(true)}
-        onOpenPalette={() => setShowPalette(true)}
         onOpenSettings={() => setShowSettings(true)}
       />
 
@@ -1248,6 +1247,7 @@ function App() {
             onNotify={(message) => setToast({ id: Date.now(), message })}
             onTestConnection={handleTestConnection}
             onOpenFtp={() => activeProject && setFtpProjectId(activeProject.id)}
+            onOpenPalette={() => setShowPalette(true)}
             onOpenRuns={() => setShowRuns(true)}
             onExecuteCommand={handleExecuteCommand}
             onStartDeploy={handleStartDeploy}

@@ -8,7 +8,6 @@ interface TopBarProps {
   onEditServer: (serverId: string) => void;
   onAddServer: () => void;
   onOpenTemplates: () => void;
-  onOpenPalette: () => void;
   onOpenSettings: () => void;
 }
 
@@ -18,7 +17,6 @@ export function TopBar({
   onEditServer,
   onAddServer,
   onOpenTemplates,
-  onOpenPalette,
   onOpenSettings,
 }: TopBarProps) {
   const [open, setOpen] = useState(false);
@@ -103,15 +101,6 @@ export function TopBar({
         >
           <Icon name="layers" size={14} />
           模板管理
-        </button>
-
-        <button
-          className="button secondary small"
-          type="button"
-          onClick={onOpenPalette}
-        >
-          <Icon name="command" size={14} />
-          命令面板
         </button>
       </div>
 

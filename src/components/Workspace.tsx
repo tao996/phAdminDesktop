@@ -24,6 +24,7 @@ interface WorkspaceProps {
   onNotify: (message: string) => void;
   onTestConnection: () => void;
   onOpenFtp: () => void;
+  onOpenPalette: () => void;
   onOpenRuns: () => void;
   onExecuteCommand: (command: string) => void;
   onStartDeploy: (restartPhp: boolean) => void;
@@ -64,6 +65,7 @@ export function Workspace({
   onNotify,
   onTestConnection,
   onOpenFtp,
+  onOpenPalette,
   onOpenRuns,
   onExecuteCommand,
   onStartDeploy,
@@ -160,6 +162,15 @@ export function Workspace({
           >
             <Icon name="upload" size={14} />
             FTP
+          </button>
+          <button
+            type="button"
+            className="button secondary"
+            title="打开命令面板（Ctrl+K）"
+            onClick={onOpenPalette}
+          >
+            <Icon name="command" size={14} />
+            命令面板
           </button>
           <div className="more-wrap">
             <button
