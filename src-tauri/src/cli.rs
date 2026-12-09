@@ -17,6 +17,9 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli db backup <项目>
   phadmin-cli db status <项目>
   phadmin-cli db plan <项目>
+  phadmin-cli db migrate-plan <项目> [--module 名称] [--risk low|medium|high]
+  phadmin-cli db pull <项目> [--tables a,b] [--limit N]
+  phadmin-cli db push-plan <项目> --file 相对路径 --tables a,b [--risk high]
   phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high]
   phadmin-cli plan list [--status 状态] [--limit N]
   phadmin-cli plan show <plan_id>
@@ -41,6 +44,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   - config 计划的 payload 可写 {"backup":false} 关闭上传前备份
   - policy set 只改本地 SQLite；部署失败默认回滚本次配置
   - db status / db plan 只读：迁移版本、待执行文件与高风险写法提示
+  - db pull 只读导出到本地并按列名脱敏；db push-plan 只创建计划，执行需要审批
   - 日志在输出前会脱敏 password/token/secret 等字段
   - 规则只分析最近 120 分钟日志
   - 可用 PHADMIN_DB 环境变量指定数据库路径
@@ -181,7 +185,8 @@ fn open_cli_write_state() -> Result<AppState, String> {
 }
 
 fn run_db(args: &[String]) -> Result<(), String> {
-    let usage = "用法: phadmin-cli db backups|backup|status|plan <项目>";
+    let usage =
+        "用法: phadmin-cli db backups|backup|status|plan|migrate-plan|pull|push-plan <项目>";
     let action = args
         .first()
         .map(String::as_str)
@@ -249,6 +254,225 @@ fn run_db(args: &[String]) -> Result<(), String> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&plan)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        "migrate-plan" => {
+            let mut module: Option<String> = None;
+            let mut risk: Option<String> = None;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--module" | "--m" => {
+                        index += 1;
+                        module = Some(args.get(index).ok_or("--module 需要名称")?.clone());
+                    }
+                    "--risk" => {
+                        index += 1;
+                        let value = args.get(index).ok_or("--risk 需要值")?.clone();
+                        if !["low", "medium", "high"].contains(&value.as_str()) {
+                            return Err(format!("--risk 只能是 low/medium/high: {value}"));
+                        }
+                        risk = Some(value);
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+
+            let state = open_cli_write_state()?;
+            let migration = services::database::migration_plan(&state, &deployment_id)?;
+            let selected: Vec<&services::database::MigrationVersionPlan> = migration
+                .versions
+                .iter()
+                .filter(|version| {
+                    module.as_deref().is_none_or(|name| {
+                        version.scope == format!("module:{name}")
+                            || version.scope == format!("project:{name}")
+                    })
+                })
+                .collect();
+            if selected.is_empty() {
+                return Err(match module {
+                    Some(module) => format!("模块 {module} 没有待执行的迁移版本"),
+                    None => "没有待执行的迁移版本".to_string(),
+                });
+            }
+
+            let mut modules: Vec<String> = selected
+                .iter()
+                .map(|version| {
+                    version
+                        .scope
+                        .split_once(':')
+                        .map(|(_, name)| name.to_string())
+                        .unwrap_or_else(|| version.scope.clone())
+                })
+                .collect();
+            modules.sort();
+            modules.dedup();
+            let versions: Vec<String> = selected
+                .iter()
+                .map(|version| format!("{}@{}", version.scope, version.version))
+                .collect();
+            let risks = selected
+                .iter()
+                .flat_map(|version| version.risks.iter())
+                .collect::<Vec<_>>();
+            let high = risks.iter().filter(|risk| risk.level == "high").count();
+            let medium = risks.iter().filter(|risk| risk.level == "medium").count();
+            let risk = risk.unwrap_or_else(|| {
+                if high > 0 {
+                    "high".to_string()
+                } else {
+                    "medium".to_string()
+                }
+            });
+
+            let created = {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|error| format!("数据库连接被占用: {error}"))?;
+                plan::create(
+                    &connection,
+                    plan::PlanInput {
+                        deployment_id: &deployment_id,
+                        kind: "db.migrate",
+                        payload: serde_json::json!({
+                            "modules": modules,
+                            "versions": versions,
+                            "riskSummary": {"high": high, "medium": medium},
+                        }),
+                        risk: &risk,
+                        created_by: "cli",
+                        ttl_seconds: plan::PLAN_TTL_SECONDS,
+                    },
+                )?
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&created)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        "pull" => {
+            let mut tables: Vec<String> = Vec::new();
+            let mut limit: u64 = 100;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--tables" => {
+                        index += 1;
+                        tables = args
+                            .get(index)
+                            .ok_or("--tables 需要逗号分隔的表名")?
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                    "--limit" => {
+                        index += 1;
+                        limit = args
+                            .get(index)
+                            .ok_or("--limit 需要数字")?
+                            .parse()
+                            .map_err(|_| "--limit 必须是数字".to_string())?;
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let state = open_cli_state()?;
+            let manifest =
+                services::database::pull(&state, &data_dir, &deployment_id, &tables, limit)?;
+            println!("拉取目录: {}", manifest.directory);
+            println!(
+                "数据库: {}\t表: {}\t行数上限: {}",
+                manifest.database,
+                manifest.tables.len(),
+                manifest.limit
+            );
+            for table in &manifest.tables {
+                println!(
+                    "{}\t{} 行\t{} 字节\t{}",
+                    table.table, table.rows, table.bytes, table.sha256
+                );
+            }
+            if !manifest.masked_columns.is_empty() {
+                println!("已脱敏列: {}", manifest.masked_columns.join(", "));
+            }
+            Ok(())
+        }
+        "push-plan" => {
+            let mut file: Option<String> = None;
+            let mut tables: Vec<String> = Vec::new();
+            let mut risk: Option<String> = None;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--file" => {
+                        index += 1;
+                        file = Some(args.get(index).ok_or("--file 需要相对路径")?.clone());
+                    }
+                    "--tables" => {
+                        index += 1;
+                        tables = args
+                            .get(index)
+                            .ok_or("--tables 需要逗号分隔的表名")?
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                    "--risk" => {
+                        index += 1;
+                        let value = args.get(index).ok_or("--risk 需要值")?.clone();
+                        if !["low", "medium", "high"].contains(&value.as_str()) {
+                            return Err(format!("--risk 只能是 low/medium/high: {value}"));
+                        }
+                        risk = Some(value);
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let file = file.ok_or_else(|| usage.to_string())?;
+            let sql = services::database::read_push_sql(&data_dir, &deployment_id, &file)?;
+            let checksum = services::database::sha256_hex(sql.as_bytes());
+            let statements = services::database::validate_push_sql(&sql, &tables)?;
+
+            let state = open_cli_write_state()?;
+            let created = {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|error| format!("数据库连接被占用: {error}"))?;
+                plan::create(
+                    &connection,
+                    plan::PlanInput {
+                        deployment_id: &deployment_id,
+                        kind: "db.push",
+                        payload: serde_json::json!({
+                            "file": file,
+                            "checksum": checksum,
+                            "tables": tables,
+                            "statements": statements,
+                        }),
+                        risk: risk.as_deref().unwrap_or("high"),
+                        created_by: "cli",
+                        ttl_seconds: plan::PLAN_TTL_SECONDS,
+                    },
+                )?
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&created)
                     .map_err(|error| format!("输出失败: {error}"))?
             );
             Ok(())

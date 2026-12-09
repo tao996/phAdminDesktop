@@ -40,6 +40,12 @@ src-tauri/target/debug/phadmin-cli.exe
 # 各模块迁移版本与待执行版本 / 待执行文件与高风险写法（只读）
 .\phadmin-cli.cmd db status yihe
 .\phadmin-cli.cmd db plan yihe
+# 按待执行版本生成 db.migrate 计划（仍需桌面端审批）
+.\phadmin-cli.cmd db migrate-plan yihe --module tao
+# 拉取生产数据到本地（只读，敏感列脱敏，默认每表 100 行）
+.\phadmin-cli.cmd db pull yihe --tables tao_system_user --limit 100
+# 用拉取出的 SQL 创建 push 计划（checksum + 表白名单；执行仍需审批）
+.\phadmin-cli.cmd db push-plan yihe --file pull/<时间戳>/tao_system_user.sql --tables tao_system_user --risk high
 
 # AI 计划：创建 → 查看 → （桌面端审批）→ 执行
 .\phadmin-cli.cmd plan create yihe db.backup --risk low

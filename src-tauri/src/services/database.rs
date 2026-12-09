@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::AppState;
 use crate::env_vars;
@@ -77,6 +79,37 @@ pub struct MigrationPlan {
     pub deployment_id: String,
     pub pending_total: usize,
     pub versions: Vec<MigrationVersionPlan>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullTable {
+    pub table: String,
+    pub file: String,
+    pub rows: usize,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullManifest {
+    pub deployment_id: String,
+    pub database: String,
+    pub directory: String,
+    pub limit: u64,
+    pub masked_columns: Vec<String>,
+    pub tables: Vec<PullTable>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushResult {
+    pub file: String,
+    pub statements: usize,
+    pub bytes: usize,
+    pub tables: Vec<String>,
 }
 
 /// 迁移文件里的高风险写法；只做提示，不替代人工审查。
@@ -725,6 +758,513 @@ pub fn migration_plan(state: &AppState, deployment_id: &str) -> Result<Migration
     })
 }
 
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::new();
+    for chunk in input.chunks(3) {
+        let first = chunk[0];
+        let second = *chunk.get(1).unwrap_or(&0);
+        let third = *chunk.get(2).unwrap_or(&0);
+        output.push(TABLE[(first >> 2) as usize] as char);
+        output.push(TABLE[(((first & 0b11) << 4) | (second >> 4)) as usize] as char);
+        output.push(if chunk.len() > 1 {
+            TABLE[(((second & 0b1111) << 2) | (third >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        output.push(if chunk.len() > 2 {
+            TABLE[(third & 0b111111) as usize] as char
+        } else {
+            '='
+        });
+    }
+    output
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn remote_sql_script(remote_path: &str, sql: &str) -> String {
+    format!(
+        "cd {root}\nset -a\n. ./.env\nset +a\ndocker compose exec -T -e MYSQL_PWD=\"$MYSQL_PASSWORD\" mysql mysql -u\"$MYSQL_USER\" -D\"$MYSQL_DATABASE\" -N -B --raw -e \"$(printf '%s' '{encoded}' | base64 -d)\"\n",
+        root = shell_quote(remote_path),
+        encoded = base64_encode(sql.as_bytes()),
+    )
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ColumnMeta {
+    name: String,
+    data_type: String,
+}
+
+/// 列名命中这些关键字时按敏感数据脱敏。
+fn is_sensitive_column(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    [
+        "PASSWORD",
+        "SECRET",
+        "TOKEN",
+        "PRIVATE_KEY",
+        "APP_KEY",
+        "PHONE",
+        "MOBILE",
+        "EMAIL",
+        "ID_CARD",
+        "IDENTITY",
+        "BANK_CARD",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+}
+
+/// 脱敏值必须能写回原列，因此返回的是“最终 SQL 文本”的表达式：
+/// 字符串/时间带引号，数字直接给 0。
+fn mask_literal(data_type: &str) -> &'static str {
+    match data_type.to_ascii_lowercase().as_str() {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
+        | "numeric" | "float" | "double" | "real" | "bit" => "0",
+        "year" => "1970",
+        "date" => "'''1970-01-01'''",
+        "datetime" | "timestamp" => "'''1970-01-01 00:00:00'''",
+        "time" => "'''00:00:00'''",
+        "binary" | "varbinary" | "blob" | "tinyblob" | "mediumblob" | "longblob" => "''''''",
+        _ => "'''***'''",
+    }
+}
+
+/// 生成逐行 `INSERT INTO ... VALUES (...);` 的 SELECT；敏感列输出脱敏值。
+fn insert_select(table: &str, columns: &[ColumnMeta], limit: u64) -> String {
+    let table_quoted = format!("`{}`", table.replace('`', "``"));
+    let column_list = columns
+        .iter()
+        .map(|column| format!("`{}`", column.name.replace('`', "``")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let prefix = format!("INSERT INTO {table_quoted} ({column_list}) VALUES (");
+    let values = columns
+        .iter()
+        .map(|column| {
+            let quoted = format!("`{}`", column.name.replace('`', "``"));
+            if is_sensitive_column(&column.name) {
+                format!(
+                    "IF({quoted} IS NULL, 'NULL', {})",
+                    mask_literal(&column.data_type)
+                )
+            } else {
+                format!("COALESCE(QUOTE({quoted}), 'NULL')")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ', ', ");
+    format!(
+        "SELECT CONCAT('{}', {}, ');') FROM {}{};",
+        prefix.replace('\'', "''"),
+        values,
+        table_quoted,
+        if limit > 0 {
+            format!(" LIMIT {limit}")
+        } else {
+            String::new()
+        }
+    )
+}
+
+fn is_dump_noise(line: &str) -> bool {
+    line.starts_with("time=") || line.starts_with("level=warning") || line.trim().is_empty()
+}
+
+fn parse_column_metadata(output: &str) -> BTreeMap<String, Vec<ColumnMeta>> {
+    let mut grouped: BTreeMap<String, Vec<ColumnMeta>> = BTreeMap::new();
+    for line in output.lines() {
+        if is_dump_noise(line) {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let (Some(table), Some(column)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let extra = parts.next().unwrap_or("");
+        let data_type = parts.next().unwrap_or("").to_string();
+        if table.is_empty() || column.is_empty() {
+            continue;
+        }
+        if extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED") {
+            continue;
+        }
+        grouped
+            .entry(table.to_string())
+            .or_default()
+            .push(ColumnMeta {
+                name: column.to_string(),
+                data_type,
+            });
+    }
+    grouped
+}
+
+fn split_dump_output(output: &str) -> Result<Vec<(String, String)>, String> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut current: Option<(String, String)> = None;
+    for line in output.lines() {
+        if let Some(table) = line.strip_prefix("@@PHADMIN_TABLE ") {
+            if let Some(entry) = current.take() {
+                files.push(entry);
+            }
+            current = Some((table.trim().to_string(), String::new()));
+            continue;
+        }
+        if line.trim() == "@@PHADMIN_END" {
+            if let Some(entry) = current.take() {
+                files.push(entry);
+            }
+            continue;
+        }
+        let Some((_, content)) = current.as_mut() else {
+            continue;
+        };
+        if is_dump_noise(line) {
+            continue;
+        }
+        if line.starts_with("ERROR") {
+            return Err(line.trim().to_string());
+        }
+        content.push_str(line);
+        content.push('\n');
+    }
+    if let Some(entry) = current.take() {
+        files.push(entry);
+    }
+    Ok(files)
+}
+
+fn sanitize_file_name(name: &str) -> String {
+    let sanitized: String = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        "table".to_string()
+    } else {
+        sanitized
+    }
+}
+
+/// 生产 → 本地：按表白名单 / 行数上限导出 INSERT 语句，敏感列脱敏。
+pub fn pull(
+    state: &AppState,
+    data_dir: &Path,
+    deployment_id: &str,
+    tables: &[String],
+    limit: u64,
+) -> Result<PullManifest, String> {
+    let (target, _user, _password, database) = mysql_connection(state, deployment_id)?;
+    if target.kind == "filesystem" {
+        return Err("filesystem 目标没有容器，数据库运维命令不可用".to_string());
+    }
+
+    let meta_sql = "SELECT c.table_name, c.column_name, c.extra, c.data_type FROM information_schema.columns c JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name WHERE c.table_schema = DATABASE() AND t.table_type = 'BASE TABLE' ORDER BY c.table_name, c.ordinal_position";
+    let (success, output) = runner::capture_target_command(
+        &target,
+        "sh",
+        &[
+            "-lc".to_string(),
+            remote_sql_script(&target.remote_path, meta_sql),
+        ],
+    )?;
+    if !success {
+        return Err(format!("读取表结构失败: {}", output.trim()));
+    }
+    let mut columns = parse_column_metadata(&output);
+    if columns.is_empty() {
+        return Err("数据库没有可拉取的表".to_string());
+    }
+    if !tables.is_empty() {
+        for table in tables {
+            if !columns.contains_key(table) {
+                return Err(format!("表不存在或没有可拉取列: {table}"));
+            }
+        }
+        columns.retain(|table, _| tables.iter().any(|requested| requested == table));
+    }
+
+    let mut script = format!(
+        "cd {}\nset -a\n. ./.env\nset +a\nrun_sql() {{\n  docker compose exec -T -e MYSQL_PWD=\"$MYSQL_PASSWORD\" mysql mysql -u\"$MYSQL_USER\" -D\"$MYSQL_DATABASE\" -N -B --raw -e \"$1\"\n}}\n",
+        shell_quote(&target.remote_path)
+    );
+    for (table, table_columns) in &columns {
+        let sql = insert_select(table, table_columns, limit);
+        script.push_str(&format!(
+            "echo '@@PHADMIN_TABLE {table}'\nrun_sql \"$(printf '%s' '{}' | base64 -d)\"\n",
+            base64_encode(sql.as_bytes())
+        ));
+    }
+    script.push_str("echo '@@PHADMIN_END'\n");
+    let (success, output) =
+        runner::capture_target_command(&target, "sh", &["-lc".to_string(), script])?;
+    let files = match split_dump_output(&output) {
+        Ok(files) => files,
+        Err(error) => return Err(format!("拉取失败: {error}")),
+    };
+    if !success {
+        return Err(format!("拉取失败: {}", output.trim()));
+    }
+
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let directory = data_dir
+        .join("db")
+        .join(deployment_id)
+        .join("pull")
+        .join(millis.to_string());
+    fs::create_dir_all(&directory).map_err(|error| format!("创建拉取目录失败: {error}"))?;
+
+    let mut masked_columns: Vec<String> = columns
+        .values()
+        .flatten()
+        .filter(|column| is_sensitive_column(&column.name))
+        .map(|column| column.name.clone())
+        .collect();
+    masked_columns.sort();
+    masked_columns.dedup();
+
+    let mut pulled = Vec::new();
+    for (table, content) in files {
+        if content.trim().is_empty() {
+            continue;
+        }
+        let file = format!("{}.sql", sanitize_file_name(&table));
+        fs::write(directory.join(&file), content.as_bytes())
+            .map_err(|error| format!("写入 {file} 失败: {error}"))?;
+        pulled.push(PullTable {
+            table,
+            file,
+            rows: content.lines().count(),
+            bytes: content.len() as u64,
+            sha256: sha256_hex(content.as_bytes()),
+        });
+    }
+    let manifest = PullManifest {
+        deployment_id: deployment_id.to_string(),
+        database,
+        directory: directory.to_string_lossy().to_string(),
+        limit,
+        masked_columns,
+        tables: pulled,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    fs::write(
+        directory.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|error| format!("写入清单失败: {error}"))?,
+    )
+    .map_err(|error| format!("写入清单失败: {error}"))?;
+    Ok(manifest)
+}
+
+fn local_sql_path(data_dir: &Path, deployment_id: &str, file: &str) -> Result<PathBuf, String> {
+    let normalized = file.trim().replace('\\', "/");
+    if normalized.is_empty() || normalized.starts_with('/') || normalized.contains(':') {
+        return Err("SQL 文件必须是项目数据目录下的相对路径".to_string());
+    }
+    if normalized
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return Err("SQL 文件路径不能包含 . 或 ..".to_string());
+    }
+    Ok(data_dir.join("db").join(deployment_id).join(normalized))
+}
+
+pub fn read_push_sql(data_dir: &Path, deployment_id: &str, file: &str) -> Result<String, String> {
+    let path = local_sql_path(data_dir, deployment_id, file)?;
+    fs::read_to_string(&path)
+        .map_err(|error| format!("读取 SQL 文件失败 {}: {error}", path.display()))
+}
+
+/// 按分号拆分 SQL，跳过注释并正确处理字符串 / 反引号里的分号。
+pub fn split_sql_statements(sql: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut chars = sql.chars().peekable();
+    let mut quote: Option<char> = None;
+    while let Some(character) = chars.next() {
+        if let Some(active) = quote {
+            current.push(character);
+            if character == '\\' {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            } else if character == active {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '\'' | '"' | '`' => {
+                quote = Some(character);
+                current.push(character);
+            }
+            '-' if chars.peek() == Some(&'-') => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+                current.push('\n');
+            }
+            '#' => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+                current.push('\n');
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '*' && chars.peek() == Some(&'/') {
+                        chars.next();
+                        break;
+                    }
+                }
+                current.push(' ');
+            }
+            ';' => {
+                let statement = current.trim().to_string();
+                if !statement.is_empty() {
+                    statements.push(statement);
+                }
+                current.clear();
+            }
+            _ => current.push(character),
+        }
+    }
+    let statement = current.trim().to_string();
+    if !statement.is_empty() {
+        statements.push(statement);
+    }
+    statements
+}
+
+fn insert_target(statement: &str) -> Option<String> {
+    let mut expect_table = false;
+    for token in statement.split_whitespace() {
+        if expect_table {
+            return Some(
+                token
+                    .split('(')
+                    .next()
+                    .unwrap_or(token)
+                    .trim_matches('`')
+                    .to_string(),
+            );
+        }
+        if token.eq_ignore_ascii_case("INTO") {
+            expect_table = true;
+        }
+    }
+    None
+}
+
+/// 只允许往白名单表 INSERT / REPLACE，防止计划夹带 DDL 或其它语句。
+pub fn validate_push_sql(sql: &str, allowed_tables: &[String]) -> Result<usize, String> {
+    if allowed_tables.is_empty() {
+        return Err("push 必须提供表白名单".to_string());
+    }
+    let statements = split_sql_statements(sql);
+    for statement in &statements {
+        let upper = statement.to_ascii_uppercase();
+        if !(upper.starts_with("INSERT") || upper.starts_with("REPLACE")) {
+            return Err(format!(
+                "只允许 INSERT / REPLACE 语句: {}",
+                statement.chars().take(60).collect::<String>()
+            ));
+        }
+        let table = insert_target(statement).ok_or_else(|| {
+            format!(
+                "无法解析目标表: {}",
+                statement.chars().take(60).collect::<String>()
+            )
+        })?;
+        if !allowed_tables.iter().any(|allowed| allowed == &table) {
+            return Err(format!("表不在白名单: {table}"));
+        }
+    }
+    Ok(statements.len())
+}
+
+/// 本地 SQL → 生产：校验 checksum / 表白名单后，在一个事务里执行。
+pub fn push(
+    state: &AppState,
+    data_dir: &Path,
+    deployment_id: &str,
+    file: &str,
+    checksum: &str,
+    allowed_tables: &[String],
+) -> Result<PushResult, String> {
+    let sql = read_push_sql(data_dir, deployment_id, file)?;
+    let actual = sha256_hex(sql.as_bytes());
+    if actual != checksum {
+        return Err(format!(
+            "SQL 文件已变化（计划 {checksum}，当前 {actual}），请重新创建计划"
+        ));
+    }
+    let statements = validate_push_sql(&sql, allowed_tables)?;
+    if statements == 0 {
+        return Err("SQL 文件没有可执行的语句".to_string());
+    }
+
+    let (target, user, password, database) = mysql_connection(state, deployment_id)?;
+    if target.kind == "filesystem" {
+        return Err("filesystem 目标没有容器，数据库运维命令不可用".to_string());
+    }
+    let wrapped = format!("SET autocommit=0;\nSTART TRANSACTION;\n{sql}\nCOMMIT;\n");
+    let mut args = vec![
+        "compose".to_string(),
+        "exec".to_string(),
+        "-T".to_string(),
+        "mysql".to_string(),
+        "mysql".to_string(),
+        "-u".to_string(),
+        user,
+    ];
+    if !password.is_empty() {
+        args.push(format!("-p{password}"));
+    }
+    args.push(database);
+    let (success, stderr) =
+        runner::run_target_with_stdin(&target, "docker", &args, wrapped.as_bytes())?;
+    if !success {
+        return Err(format!("执行失败（事务已回滚）: {}", stderr.trim()));
+    }
+
+    let mut tables = allowed_tables.to_vec();
+    tables.sort();
+    tables.dedup();
+    Ok(PushResult {
+        file: file.to_string(),
+        statements,
+        bytes: sql.len(),
+        tables,
+    })
+}
+
 fn migration_args(module: Option<&str>) -> Result<Vec<String>, String> {
     let mut args = [
         "compose",
@@ -903,5 +1443,106 @@ mod tests {
         );
 
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn base64_encodes_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn builds_masked_insert_select() {
+        let columns = vec![
+            column("id", "int"),
+            column("password", "varchar"),
+            column("email_at", "int"),
+            column("name", "varchar"),
+        ];
+        let sql = insert_select("tao_user", &columns, 5);
+        assert!(sql.starts_with(
+            "SELECT CONCAT('INSERT INTO `tao_user` (`id`, `password`, `email_at`, `name`) VALUES (', "
+        ));
+        assert!(sql.contains("COALESCE(QUOTE(`id`), 'NULL')"));
+        assert!(sql.contains("IF(`password` IS NULL, 'NULL', '''***''')"));
+        assert!(sql.contains("IF(`email_at` IS NULL, 'NULL', 0)"));
+        assert!(sql.ends_with("FROM `tao_user` LIMIT 5;"));
+        assert!(insert_select("t", &columns, 0).ends_with("FROM `t`;"));
+    }
+
+    fn column(name: &str, data_type: &str) -> ColumnMeta {
+        ColumnMeta {
+            name: name.to_string(),
+            data_type: data_type.to_string(),
+        }
+    }
+
+    #[test]
+    fn parses_column_metadata_and_skips_generated() {
+        let output = "time=\"x\" level=warning msg=\"noise\"\ntao_user\tid\t\tint\ntao_user\tfull_name\tVIRTUAL GENERATED\tvarchar\ntao_user\tcreated_at\tDEFAULT_GENERATED\tdatetime\n";
+        let grouped = parse_column_metadata(output);
+        assert_eq!(
+            grouped["tao_user"],
+            vec![column("id", "int"), column("created_at", "datetime")]
+        );
+    }
+
+    #[test]
+    fn splits_dump_output_by_table_and_reports_errors() {
+        let output = "@@PHADMIN_TABLE a\nINSERT INTO `a` VALUES (1);\n@@PHADMIN_TABLE b\nINSERT INTO `b` VALUES (2);\n@@PHADMIN_END\n";
+        let files = split_dump_output(output).expect("files");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].0, "a");
+        assert!(files[0].1.contains("INSERT INTO `a`"));
+        assert!(
+            split_dump_output("@@PHADMIN_TABLE a\nERROR 1146 (42S02): Table missing\n").is_err()
+        );
+    }
+
+    #[test]
+    fn splits_sql_respecting_strings_and_comments() {
+        let sql = "INSERT INTO t VALUES ('a;b'); -- comment ;\nINSERT INTO t VALUES (\"c;d\");";
+        let statements = split_sql_statements(sql);
+        assert_eq!(statements.len(), 2);
+        assert!(statements[0].contains("'a;b'"));
+    }
+
+    #[test]
+    fn push_validation_allows_whitelisted_insert_only() {
+        let allowed = vec!["tao_user".to_string()];
+        let sql = "INSERT INTO `tao_user` (`id`) VALUES (1);\nREPLACE INTO tao_user VALUES (2);";
+        assert_eq!(validate_push_sql(sql, &allowed).expect("ok"), 2);
+        assert!(validate_push_sql("DROP TABLE tao_user;", &allowed).is_err());
+        assert!(validate_push_sql("INSERT INTO other VALUES (1);", &allowed).is_err());
+        assert!(validate_push_sql(sql, &[]).is_err());
+        // 字符串里的关键字不影响判断
+        assert_eq!(
+            validate_push_sql("INSERT INTO tao_user VALUES ('DROP TABLE x;');", &allowed)
+                .expect("string"),
+            1
+        );
+    }
+
+    #[test]
+    fn local_sql_path_rejects_escape() {
+        let dir = std::env::temp_dir();
+        assert!(local_sql_path(&dir, "deploy", "../x.sql").is_err());
+        assert!(local_sql_path(&dir, "deploy", "C:/x.sql").is_err());
+        assert!(
+            local_sql_path(&dir, "deploy", "pull/1/a.sql")
+                .expect("ok")
+                .ends_with("a.sql")
+        );
+    }
+
+    #[test]
+    fn sha256_matches_known_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

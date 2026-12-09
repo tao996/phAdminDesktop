@@ -44,19 +44,47 @@ function expiryText(epoch: number): string {
 /// 把计划翻译成人类能看懂的具体动作；未知类型退回 payload。
 function planSteps(plan: PlanRecord): string[] {
   if (plan.kind === "db.migrate") {
-    let module = "";
+    let modules: string[] = [];
+    let versions: string[] = [];
+    let high = 0;
+    let medium = 0;
     try {
-      const payload = JSON.parse(plan.payloadJson) as { module?: unknown };
-      if (typeof payload.module === "string") module = payload.module;
+      const payload = JSON.parse(plan.payloadJson) as {
+        module?: unknown;
+        modules?: unknown;
+        versions?: unknown;
+        riskSummary?: { high?: unknown; medium?: unknown };
+      };
+      if (typeof payload.module === "string") modules = [payload.module];
+      if (Array.isArray(payload.modules)) {
+        modules = payload.modules.filter(
+          (item): item is string => typeof item === "string",
+        );
+      }
+      if (Array.isArray(payload.versions)) {
+        versions = payload.versions.filter(
+          (item): item is string => typeof item === "string",
+        );
+      }
+      if (typeof payload.riskSummary?.high === "number") {
+        high = payload.riskSummary.high;
+      }
+      if (typeof payload.riskSummary?.medium === "number") {
+        medium = payload.riskSummary.medium;
+      }
     } catch {
       // payload 不是 JSON 时按全量迁移展示
     }
     return [
       "1. 备份数据库到本地 backups/<deployment>/",
-      `2. docker compose exec -T php php artisan migration r${
-        module ? ` --m=${module}` : ""
-      }`,
-      "3. 任一 scope 失败则计划失败（备份保留）",
+      modules.length > 0
+        ? `2. 逐模块迁移：${modules.map((item) => `--m=${item}`).join(", ")}`
+        : "2. docker compose exec -T php php artisan migration r",
+      versions.length > 0
+        ? `3. 待执行版本：${versions.join(", ")}`
+        : "3. 待执行版本：未指定",
+      `4. 风险提示：high ${high} / medium ${medium}`,
+      "5. 任一 scope 失败则计划失败（备份保留）",
     ];
   }
   if (plan.kind === "db.restore") {
@@ -72,6 +100,32 @@ function planSteps(plan: PlanRecord): string[] {
       "2. 恢复前先对当前线上数据库做快照备份",
       "3. 通过 mysql 容器执行 SQL 恢复",
       "4. 失败时保留快照，可再次恢复",
+    ];
+  }
+  if (plan.kind === "db.push") {
+    let file = "";
+    let tables: string[] = [];
+    let statements = 0;
+    try {
+      const payload = JSON.parse(plan.payloadJson) as {
+        file?: unknown;
+        tables?: unknown;
+        statements?: unknown;
+      };
+      if (typeof payload.file === "string") file = payload.file;
+      if (Array.isArray(payload.tables)) {
+        tables = payload.tables.filter(
+          (item): item is string => typeof item === "string",
+        );
+      }
+      if (typeof payload.statements === "number") statements = payload.statements;
+    } catch {
+      // payload 不是 JSON 时显示占位符
+    }
+    return [
+      `1. 读取本地 SQL：${file || "<file>"}，重新计算 sha256 与计划比对`,
+      `2. 表白名单：${tables.join(", ") || "<tables>"}（只允许 INSERT / REPLACE）`,
+      `3. 在一个事务里执行 ${statements || "?"} 条语句，失败自动回滚`,
     ];
   }
   if (plan.kind === "db.seed") {

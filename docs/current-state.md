@@ -39,7 +39,7 @@
 当前测试基线：
 
 ```text
-cargo test: 111 passed, 4 ignored
+cargo test: 119 passed, 4 ignored
   - ignored: docker compose 实测（PHADMIN_COMPOSE_DIR）
   - ignored: 系统凭据存储实测（cargo test keychain -- --ignored）
   - ignored: 密钥链路实测（cargo test secret_round_trips -- --ignored）
@@ -624,7 +624,7 @@ cargo fmt --check
 - `db.restore` 的备份名由服务层校验（拒绝路径分隔符与非 `.sql` / `.sql.gz` 文件），快照路径写入计划结果；
 - 审批 UI 增加两种计划的步骤说明；
 - 补充 `read_backup_sql` 单测（明文 / gzip / 非法名 / 缺失文件）；
-- 验证：`cargo test` 111 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
+- 验证：`cargo test` 119 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
 
 ## 发布记录增强与 release diff（2026-12-09）
 
@@ -633,14 +633,14 @@ cargo fmt --check
 - `release::previous` 查找同一 deployment 的更早发布；`release diff <release_id> [--against <release_id>]` 输出两个版本的字段差异（status / commit / bundle / config / migration / image / 时间），默认对比上一条；
 - 不同 deployment 的发布记录拒绝对比；
 - vbox3 实测：部署计划生成 `configHash=df3d42cad32718cb`、`imageTag=authus/phalcon:5.23.0`，`release diff` 正确列出这两项变化；
-- 验证：`cargo test` 111 passed（4 ignored）、clippy / fmt 通过。
+- 验证：`cargo test` 119 passed（4 ignored）、clippy / fmt 通过。
 
 ## GUI 当前版本展示（2026-12-09）
 
 - 新增 Tauri 命令 `latest_release`：返回该部署最近一条 `deployed` / `rolled_back` 发布（忽略只同步的 `synced`）；
 - 概览页右侧新增「当前版本」卡片：commit 短 SHA、状态、时间、配置指纹、PHP 镜像；
 - 项目切换或部署/测试连接刷新后自动重新读取；
-- 验证：`cargo test` 111 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
+- 验证：`cargo test` 119 passed（4 ignored）、clippy / fmt / typecheck / build 通过。
 
 ## 迁移状态与迁移计划（`db status` / `db plan`，2026-12-09）
 
@@ -652,4 +652,27 @@ cargo fmt --check
 - `phadmin-cli db status <项目>` 输出表格；`phadmin-cli db plan <项目>` 输出 JSON；
 - 顺手修复：`db backup` / `db backups` 先把项目名解析为 deployment id，与 GUI 的备份目录保持一致；
 - vbox3 实测：`module:demo` 已到 1.0.0；`module:tao` 当前 1.0.0，待执行 1.0.1、1.0.2；`db plan` 对 1.0.1 报 5 个文件 / 2 个唯一索引提示，对 1.0.2 报 1 个文件 / 5 条风险（含 2 条 high）；
-- 验证：`cargo test` 111 passed（4 ignored）、clippy / fmt 通过。
+- 验证：`cargo test` 119 passed（4 ignored）、clippy / fmt 通过。
+
+## 迁移计划生成（`db migrate-plan`，2026-12-09）
+
+- `phadmin-cli db migrate-plan <项目> [--module 名称] [--risk low|medium|high]`：基于 `db plan` 的待执行版本直接创建 `db.migrate` 计划；
+- payload 写入 `modules`、`versions`（`scope@version`）与 `riskSummary`（high / medium 数量），风险默认按扫描结果自动定级（有 high 则 high，否则 medium）；
+- `db.migrate` 执行器支持 `modules` 数组：备份一次后逐模块执行 `--m=<模块>`，任一失败返回已完成模块与错误（备份保留）；
+- 审批 UI 展示模块、待执行版本与风险数量；
+- vbox3 冒烟：tao 待执行 1.0.1/1.0.2 生成 `risk=high` 计划（high 2 / medium 5），未执行（在数据库副本上创建，避免污染真实库）。
+
+## 数据同步 `db pull` / `db push`（2026-12-09）
+
+- `db pull <项目> [--tables a,b] [--limit N]`（默认 100 行，0 表示不限）：
+  - 只读查询 `information_schema`，按表生成逐行 `INSERT INTO ... VALUES (...);`；
+  - 跳过生成列；敏感列（password/secret/token/phone/email/id_card 等）按列名脱敏，并按列类型给出可写回的占位值（字符串 `'***'`、数字 `0`、时间纪元值）；
+  - 输出到 `<app_data>/db/<deployment>/pull/<millis>/<table>.sql` + `manifest.json`（行数、字节、sha256、已脱敏列）；
+- `db push-plan <项目> --file <相对路径> --tables a,b [--risk high]`：只创建计划，不执行；
+  - 文件必须位于 `<app_data>/db/<deployment>/` 下（拒绝绝对路径与 `..`）；
+  - 记录 sha256、表白名单与语句数；
+- `db.push` 计划执行：重新读取文件 → 校验 sha256 → 只允许白名单表的 `INSERT` / `REPLACE` → 在一个事务里执行（失败自动回滚）；
+- vbox3 实测：
+  - pull `tao_system_user`：1 行，password/email/phone 等列脱敏，非字符串列输出 0；
+  - push 同一行：因主键重复失败，事务回滚，表仍是 1 行，计划状态 `failed`；
+- 验证：`cargo test` 119 passed（4 ignored）、clippy / fmt 通过。

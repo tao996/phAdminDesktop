@@ -464,10 +464,52 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
         }
         "db.migrate" => {
             let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
-            let module = payload.get("module").and_then(Value::as_str);
+            let modules: Vec<String> = payload
+                .get("modules")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    payload
+                        .get("module")
+                        .and_then(Value::as_str)
+                        .map(|module| vec![module.to_string()])
+                        .unwrap_or_default()
+                });
             let backup = services::database::backup(state, data_dir, &plan.deployment_id)?;
-            let output = services::database::migrate(state, &plan.deployment_id, module)?;
-            Ok(serde_json::json!({"backup": backup, "output": output}).to_string())
+            let mut outputs = Vec::new();
+            if modules.is_empty() {
+                outputs.push(services::database::migrate(
+                    state,
+                    &plan.deployment_id,
+                    None,
+                )?);
+            } else {
+                let mut done = Vec::new();
+                for module in &modules {
+                    let output =
+                        services::database::migrate(state, &plan.deployment_id, Some(module))
+                            .map_err(|error| {
+                                format!(
+                                    "模块 {module} 迁移失败: {error}\n已完成: {}",
+                                    done.join(", ")
+                                )
+                            })?;
+                    done.push(module.clone());
+                    outputs.push(output);
+                }
+            }
+            Ok(serde_json::json!({
+                "backup": backup,
+                "modules": modules,
+                "outputs": outputs,
+            })
+            .to_string())
         }
         "db.seed" => services::database::seed(state, data_dir, &plan.deployment_id),
         "db.restore" => {
@@ -477,6 +519,37 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
                 .and_then(Value::as_str)
                 .ok_or_else(|| "db.restore 缺少 backup（本地备份文件名）".to_string())?;
             let result = services::database::restore(state, data_dir, &plan.deployment_id, backup)?;
+            serde_json::to_string(&result).map_err(|error| format!("结果编码失败: {error}"))
+        }
+        "db.push" => {
+            let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
+            let file = payload
+                .get("file")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "db.push 缺少 file".to_string())?;
+            let checksum = payload
+                .get("checksum")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "db.push 缺少 checksum".to_string())?;
+            let tables: Vec<String> = payload
+                .get("tables")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let result = services::database::push(
+                state,
+                data_dir,
+                &plan.deployment_id,
+                file,
+                checksum,
+                &tables,
+            )?;
             serde_json::to_string(&result).map_err(|error| format!("结果编码失败: {error}"))
         }
         "config" => {
