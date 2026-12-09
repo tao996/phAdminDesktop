@@ -1,0 +1,234 @@
+import { useEffect, useState } from "react";
+import {
+  approvePlan,
+  canUseTauri,
+  listPendingPlans,
+  rejectPlan,
+  type PlanRecord,
+} from "../api/workspace";
+import { Icon } from "./Icon";
+
+interface PlanApprovalModalProps {
+  onClose: () => void;
+  onNotify: (message: string) => void;
+}
+
+function messageOf(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason);
+}
+
+/// 24 字节随机 token；批准后交给 AI 执行 `phadmin-cli apply`。
+function makeToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
+
+function prettyPayload(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+function expiryText(epoch: number): string {
+  if (!epoch) return "不过期";
+  return new Date(epoch * 1000).toLocaleString("zh-CN", { hour12: false });
+}
+
+export function PlanApprovalModal({
+  onClose,
+  onNotify,
+}: PlanApprovalModalProps) {
+  const [plans, setPlans] = useState<PlanRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    if (!canUseTauri()) {
+      setError("计划审批只在 Tauri 窗口中可用。");
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void listPendingPlans()
+      .then((data) => {
+        if (!cancelled) setPlans(data);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) setError(messageOf(reason));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify("token 已复制");
+    } catch {
+      onNotify("复制失败，请手动选择 token");
+    }
+  };
+
+  const handleApprove = async (plan: PlanRecord) => {
+    setBusyId(plan.id);
+    try {
+      const token = makeToken();
+      await approvePlan(plan.id, token);
+      setTokens((current) => ({ ...current, [plan.id]: token }));
+      onNotify("已批准；把 token 交给 AI 执行");
+      setReloadKey((value) => value + 1);
+    } catch (reason) {
+      onNotify(messageOf(reason));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReject = async (plan: PlanRecord) => {
+    setBusyId(plan.id);
+    try {
+      await rejectPlan(plan.id);
+      onNotify("已拒绝该计划");
+      setReloadKey((value) => value + 1);
+    } catch (reason) {
+      onNotify(messageOf(reason));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+      <div
+        className="modal runs-modal plan-modal"
+        role="dialog"
+        aria-modal="true"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="modal-header">
+          <div>
+            <span className="section-kicker">AI Plans</span>
+            <h2>AI 操作审批</h2>
+            <p className="runs-subtitle">
+              批准后生成一次性 token，由 AI 执行 `phadmin-cli apply`。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="icon-button subtle"
+            onClick={onClose}
+            aria-label="关闭"
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+
+        <div className="runs-toolbar">
+          <span className="muted-caption">
+            计划不可变；执行时校验指纹与 token，重复使用会被拒绝。
+          </span>
+          <button
+            type="button"
+            className="mini-button"
+            onClick={() => setReloadKey((value) => value + 1)}
+            disabled={loading}
+          >
+            <Icon name="refresh" size={12} />
+            刷新
+          </button>
+        </div>
+
+        {Object.keys(tokens).length > 0 && (
+          <div className="plan-tokens">
+            {Object.entries(tokens).map(([planId, token]) => (
+              <div className="plan-token" key={planId}>
+                <div className="plan-token-main">
+                  <span className="muted-caption">已批准 · {planId}</span>
+                  <code>{token}</code>
+                </div>
+                <button
+                  type="button"
+                  className="mini-button"
+                  onClick={() => void copy(token)}
+                >
+                  <Icon name="copy" size={11} />
+                  复制
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="runs-body">
+          {loading && <div className="runs-empty">正在读取待审批计划…</div>}
+          {!loading && error && <div className="runs-empty error">{error}</div>}
+          {!loading && !error && plans.length === 0 && (
+            <div className="runs-empty">
+              暂无待审批计划。AI 可用 `phadmin-cli plan create` 创建。
+            </div>
+          )}
+          {!loading &&
+            !error &&
+            plans.map((plan) => (
+              <div className="plan-card" key={plan.id}>
+                <div className="plan-head">
+                  <strong>{plan.kind}</strong>
+                  <span className="run-id">{plan.id}</span>
+                </div>
+                <div className="plan-meta">
+                  <span>部署：{plan.deploymentId}</span>
+                  <span>风险：{plan.risk}</span>
+                  <span>创建：{plan.createdAt}</span>
+                  <span>过期：{expiryText(plan.expiresAt)}</span>
+                  <span>指纹：{plan.diffHash}</span>
+                </div>
+                <pre className="plan-payload">{prettyPayload(plan.payloadJson)}</pre>
+                <div className="plan-actions">
+                  <button
+                    type="button"
+                    className="mini-button"
+                    disabled={busyId === plan.id}
+                    onClick={() => void handleApprove(plan)}
+                  >
+                    <Icon name="check" size={11} />
+                    {busyId === plan.id ? "处理中…" : "批准并生成 token"}
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-button danger"
+                    disabled={busyId === plan.id}
+                    onClick={() => void handleReject(plan)}
+                  >
+                    <Icon name="close" size={11} />
+                    拒绝
+                  </button>
+                </div>
+              </div>
+            ))}
+        </div>
+
+        <div className="modal-footer">
+          <span className="muted-caption">
+            执行示例：`phadmin-cli apply &lt;plan_id&gt; --approval &lt;token&gt;`
+          </span>
+          <button type="button" className="button primary" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

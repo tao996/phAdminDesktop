@@ -6,6 +6,7 @@ import { ProjectTabs } from "./components/ProjectTabs";
 import { Workspace } from "./components/Workspace";
 import { TerminalPanel } from "./components/TerminalPanel";
 import { RunsModal } from "./components/RunsModal";
+import { PlanApprovalModal } from "./components/PlanApprovalModal";
 import { TemplateManager } from "./components/TemplateManager";
 import { AddProjectModal } from "./components/AddProjectModal";
 import { FtpBrowser } from "./components/FtpBrowser";
@@ -196,6 +197,7 @@ function App() {
   const [showPalette, setShowPalette] = useState(boot.dialog === "command");
   const [showSettings, setShowSettings] = useState(boot.dialog === "settings");
   const [showRuns, setShowRuns] = useState(false);
+  const [showPlans, setShowPlans] = useState(false);
   const [ftpProjectId, setFtpProjectId] = useState<string | null>(null);
   const [runsVersion, setRunsVersion] = useState(0);
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
@@ -1130,6 +1132,10 @@ function App() {
   };
 
   const handlePaletteRun = (command: string, label: string) => {
+    if (command === "phadmin:plans") {
+      setShowPlans(true);
+      return;
+    }
     if (!canUseTauri()) {
       runAction(command, label);
       return;
@@ -1178,12 +1184,22 @@ function App() {
           description: "docker / nginx / certbot / 端口",
           command: "phadmin:server-check",
         },
+        {
+          label: "AI 操作审批",
+          description: "查看待审批的 AI 计划并生成执行 token",
+          command: "phadmin:plans",
+        },
       ]
     : [
         {
           label: "服务器环境检查",
           description: "检查服务器依赖与端口",
           command: "phadmin:server-check",
+        },
+        {
+          label: "AI 操作审批",
+          description: "查看待审批的 AI 计划并生成执行 token",
+          command: "phadmin:plans",
         },
       ];
 
@@ -1306,6 +1322,13 @@ function App() {
           project={activeProject}
           version={runsVersion}
           onClose={() => setShowRuns(false)}
+          onNotify={(message) => setToast({ id: Date.now(), message })}
+        />
+      )}
+
+      {showPlans && (
+        <PlanApprovalModal
+          onClose={() => setShowPlans(false)}
           onNotify={(message) => setToast({ id: Date.now(), message })}
         />
       )}

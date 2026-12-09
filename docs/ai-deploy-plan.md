@@ -13,8 +13,9 @@
 >   `phadmin-cli schema|db backups|db backup`；
 > - ✅ M1 部分完成：`plan.rs`（创建/列表/审批/一次性消费/完成/拒绝）、
 >   `phadmin-cli plan create|list|show`、`phadmin-cli apply`（支持 `db.backup` / `db.migrate`）、
->   Tauri 审批命令 `list_pending_plans` / `approve_plan` / `reject_plan`；
-> - ⏳ 下一步：审批 UI、release/rollback、`sync` / `deploy` 计划类型。
+>   Tauri 审批命令 `list_pending_plans` / `approve_plan` / `reject_plan`、
+>   命令面板「AI 操作审批」UI（批准生成一次性 token、拒绝）；
+> - ⏳ 下一步：release/rollback、`sync` / `deploy` 计划类型。
 
 ---
 

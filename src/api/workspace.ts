@@ -947,3 +947,30 @@ export async function stopPhpMyAdmin(deploymentId: string): Promise<string> {
   return invoke<string>("stop_phpmyadmin", { deploymentId });
 }
 
+/* ---------------- AI 计划与审批 ---------------- */
+
+export interface PlanRecord {
+  id: string;
+  deploymentId: string;
+  kind: string;
+  payloadJson: string;
+  diffHash: string;
+  risk: string;
+  status: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: number;
+}
+
+export async function listPendingPlans(): Promise<PlanRecord[]> {
+  return invoke<PlanRecord[]>("list_pending_plans");
+}
+
+export async function approvePlan(planId: string, token: string): Promise<string> {
+  return invoke<string>("approve_plan", { planId, token });
+}
+
+export async function rejectPlan(planId: string): Promise<void> {
+  return invoke<void>("reject_plan", { planId });
+}
+

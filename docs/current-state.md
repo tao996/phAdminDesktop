@@ -552,3 +552,11 @@ cargo fmt --check
 - `AppState::new` 统一 GUI 与 CLI 的进程状态构造；
 - Tauri 审批命令 `list_pending_plans` / `approve_plan` / `reject_plan` 已就绪，审批 UI 待做；
 - 验证：`cargo test --lib` 87 passed；CLI 冒烟（临时库）创建/列表/查看正常，未审批 `apply` 被拒绝。
+
+## AI 审批 UI（2026-12-09）
+
+- 命令面板新增「AI 操作审批」：列出待审批计划（类型、部署、风险、过期时间、指纹、payload）；
+- 「批准并生成 token」：前端用 Web Crypto 生成 24 字节一次性 token，`approve_plan` 只保存指纹；token 在弹窗内显示并可复制；
+- 「拒绝」：`reject_plan` 关闭计划及未使用审批；
+- AI 执行：`phadmin-cli apply <plan_id> --approval <token>`；
+- 验证：`npm run typecheck`、`npm run build` 通过。
