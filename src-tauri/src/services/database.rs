@@ -263,11 +263,13 @@ pub fn migrate(state: &AppState, deployment_id: &str) -> Result<String, String> 
         "r",
     ]
     .map(str::to_string);
+    // 迁移要在 php 容器里执行；项目停着时先把 compose 声明的服务补齐。
+    let ready = crate::services::containers::ensure_services_for(&context.target)?;
     let (success, output) = runner::capture_target_command(&context.target, "docker", &args)?;
     if !success {
-        return Err(format!("迁移失败: {}", output.trim()));
+        return Err(format!("迁移失败: {}\n{ready}", output.trim()));
     }
-    Ok(output)
+    Ok(format!("{ready}\n{output}"))
 }
 
 #[cfg(test)]
