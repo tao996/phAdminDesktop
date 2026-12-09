@@ -127,7 +127,14 @@ fn compose_config_json(target: &runner::Target) -> Result<String, String> {
     if !success {
         return Err(format!("读取 compose 配置失败: {}", output.trim()));
     }
-    Ok(output)
+    Ok(extract_json_object(&output).unwrap_or(&output).to_string())
+}
+
+/// docker compose 的 warning 会混在 JSON 前面，截取第一个 `{` 到最后一个 `}`。
+fn extract_json_object(output: &str) -> Option<&str> {
+    let start = output.find('{')?;
+    let end = output.rfind('}')?;
+    (end > start).then_some(&output[start..=end])
 }
 
 fn detect_network_drift(target: &runner::Target, config_json: &str) -> Result<Vec<String>, String> {
@@ -373,6 +380,12 @@ mod tests {
     fn parses_service_names_and_ignores_compose_warnings() {
         let output = "mysql\nphp\nnginx\ntime=\"2026-12-09T07:42:52Z\" level=warning msg=\"version is obsolete\"\n";
         assert_eq!(parse_service_names(output), vec!["mysql", "php", "nginx"]);
+    }
+
+    #[test]
+    fn extracts_json_after_compose_warnings() {
+        let output = "time=\"2026-12-09T07:42:52Z\" level=warning msg=\"version is obsolete\"\n{\"services\":{}}\n";
+        assert_eq!(extract_json_object(output), Some("{\"services\":{}}"));
     }
 
     #[test]
