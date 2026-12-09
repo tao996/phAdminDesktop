@@ -150,6 +150,22 @@ fn detect_network_drift(target: &runner::Target, config_json: &str) -> Result<Ve
     ))
 }
 
+/// compose 的 warning 和正常输出混在一起，只保留合法的服务名。
+fn parse_service_names(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with('-')
+                && line.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+                })
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 fn compose_services(target: &runner::Target, args: &[&str]) -> Result<Vec<String>, String> {
     let args: Vec<String> = args.iter().map(|value| value.to_string()).collect();
     let (success, output) = runner::capture_target_command(target, "docker", &args)?;
@@ -160,12 +176,7 @@ fn compose_services(target: &runner::Target, args: &[&str]) -> Result<Vec<String
             output.trim()
         ));
     }
-    Ok(output
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect())
+    Ok(parse_service_names(&output))
 }
 
 /// 补齐未运行服务：以 docker-compose.yaml 为准，把缺失/停止的容器重新拉起。
@@ -356,6 +367,12 @@ mod tests {
         );
         assert_eq!(running["mysql"], owned(&["phalcon-shared"]));
         assert_eq!(running["php"], owned(&["phalcon-shared", "other"]));
+    }
+
+    #[test]
+    fn parses_service_names_and_ignores_compose_warnings() {
+        let output = "mysql\nphp\nnginx\ntime=\"2026-12-09T07:42:52Z\" level=warning msg=\"version is obsolete\"\n";
+        assert_eq!(parse_service_names(output), vec!["mysql", "php", "nginx"]);
     }
 
     #[test]
