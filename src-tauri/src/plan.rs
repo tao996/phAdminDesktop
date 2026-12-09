@@ -128,6 +128,18 @@ pub fn create(connection: &Connection, input: PlanInput<'_>) -> Result<Plan, Str
     if input.kind.trim().is_empty() {
         return Err("计划类型不能为空".to_string());
     }
+    let deployment_exists = connection
+        .query_row(
+            "SELECT 1 FROM deployments WHERE id = ?1",
+            [input.deployment_id],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|error| format!("检查部署失败: {error}"))?
+        .is_some();
+    if !deployment_exists {
+        return Err(format!("部署不存在: {}", input.deployment_id));
+    }
     let payload_json = canonical_json(&input.payload);
     let diff_hash = plan_fingerprint(input.kind, input.deployment_id, &payload_json);
     let id = next_id("plan");
@@ -657,6 +669,26 @@ mod tests {
             },
         )
         .expect("plan")
+    }
+
+    #[test]
+    fn rejects_unknown_deployment() {
+        let (path, connection) = temp_db();
+        let error = create(
+            &connection,
+            PlanInput {
+                deployment_id: "missing",
+                kind: "db.backup",
+                payload: serde_json::json!({}),
+                risk: "low",
+                created_by: "test",
+                ttl_seconds: 60,
+            },
+        )
+        .expect_err("unknown deployment");
+        assert!(error.contains("部署不存在"));
+        drop(connection);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
