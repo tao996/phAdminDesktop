@@ -11,7 +11,10 @@
 >   `plans`/`approvals`/`releases`/`deployment_policies` 表、`settings.schema_version=2`、
 >   共享 service 层（`services/containers.rs`、`services/database.rs`）、
 >   `phadmin-cli schema|db backups|db backup`；
-> - ⏳ 下一步：plan/approval service、CLI `apply`、release/rollback。
+> - ✅ M1 部分完成：`plan.rs`（创建/列表/审批/一次性消费/完成/拒绝）、
+>   `phadmin-cli plan create|list|show`、`phadmin-cli apply`（支持 `db.backup` / `db.migrate`）、
+>   Tauri 审批命令 `list_pending_plans` / `approve_plan` / `reject_plan`；
+> - ⏳ 下一步：审批 UI、release/rollback、`sync` / `deploy` 计划类型。
 
 ---
 

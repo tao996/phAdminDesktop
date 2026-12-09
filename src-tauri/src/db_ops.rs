@@ -138,31 +138,12 @@ fn backup_dir(context: &DeploymentContext) -> String {
     format!("{}/docker/storage/backup/mysql", context.remote_path)
 }
 
-/// 在服务器执行结构迁移（`php artisan migration r`），替代 legacy `db:migrate`。
 #[tauri::command]
 pub fn migrate_database(
     state: State<'_, AppState>,
     deployment_id: String,
 ) -> Result<String, String> {
-    let context = deploy_context::load_state(&state, &deployment_id)?;
-    ensure_remote(&context)?;
-    let (success, output) = compose_exec(
-        &context,
-        &[
-            "compose",
-            "exec",
-            "-T",
-            "php",
-            "php",
-            "artisan",
-            "migration",
-            "r",
-        ],
-    )?;
-    if !success {
-        return Err(format!("迁移失败: {}", output.trim()));
-    }
-    Ok(output)
+    crate::services::database::migrate(state.inner(), &deployment_id)
 }
 
 fn seed_directory(app: &AppHandle, deployment_id: &str) -> Result<PathBuf, String> {

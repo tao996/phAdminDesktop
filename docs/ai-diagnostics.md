@@ -37,6 +37,13 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd db backups yihe
 .\phadmin-cli.cmd db backup yihe
 
+# AI 计划：创建 → 查看 → （桌面端审批）→ 执行
+.\phadmin-cli.cmd plan create yihe db.backup --risk low
+.\phadmin-cli.cmd plan create yihe db.migrate --risk medium
+.\phadmin-cli.cmd plan list --status pending
+.\phadmin-cli.cmd plan show <plan_id>
+.\phadmin-cli.cmd apply <plan_id> --approval <token>
+
 # 给 AI 用的结构化输出
 .\phadmin-cli.cmd error yihe --format json
 
@@ -89,6 +96,8 @@ src-tauri/target/debug/phadmin-cli.exe
 - 不输出 `.env` 内容、SSH 密码、私钥；
 - CLI 没有部署、重启、写文件、执行 SQL 的命令；
 - `db backup` 只读取线上数据库并写本地备份文件，不修改服务器或数据库；
+- `apply` 必须带桌面端审批后的一次性 token；当前支持 `db.backup`、`db.migrate`；
+- `db.migrate` 会先自动备份数据库，再执行 `php artisan migration r`；
 - 修复仍由用户在桌面端或终端确认后执行。
 
 ## 当前限制

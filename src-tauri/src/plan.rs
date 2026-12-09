@@ -1,0 +1,557 @@
+//! AI 计划与审批。
+//!
+//! 流程：`create`（AI/CLI）→ `approve`（GUI 用户）→ `consume`（CLI 执行前）
+//! → `finish`。计划内容不可变，执行时必须匹配创建时的指纹。
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::AppState;
+use crate::audit::{self, AuditEvent};
+use crate::hash::fingerprint;
+use crate::services;
+
+pub const PLAN_TTL_SECONDS: i64 = 60 * 60;
+pub const APPROVAL_TTL_SECONDS: i64 = 15 * 60;
+
+static PLAN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub id: String,
+    pub deployment_id: String,
+    pub kind: String,
+    pub payload_json: String,
+    pub diff_hash: String,
+    pub risk: String,
+    pub status: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyResult {
+    pub plan_id: String,
+    pub kind: String,
+    pub result: String,
+}
+
+pub struct PlanInput<'a> {
+    pub deployment_id: &'a str,
+    pub kind: &'a str,
+    pub payload: Value,
+    pub risk: &'a str,
+    pub created_by: &'a str,
+    pub ttl_seconds: i64,
+}
+
+const COLUMNS: &str = "id, deployment_id, kind, payload_json, diff_hash, risk, status, created_by, created_at, expires_at";
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+fn next_id(prefix: &str) -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    format!(
+        "{prefix}-{millis}-{}",
+        PLAN_COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Plan> {
+    Ok(Plan {
+        id: row.get(0)?,
+        deployment_id: row.get(1)?,
+        kind: row.get(2)?,
+        payload_json: row.get(3)?,
+        diff_hash: row.get(4)?,
+        risk: row.get(5)?,
+        status: row.get(6)?,
+        created_by: row.get(7)?,
+        created_at: row.get(8)?,
+        expires_at: row.get(9)?,
+    })
+}
+
+/// 规范化 JSON：对象键排序，保证同一内容得到同一指纹。
+pub fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys = map.keys().collect::<Vec<_>>();
+            keys.sort();
+            let body = keys
+                .into_iter()
+                .map(|key| {
+                    format!(
+                        "{}:{}",
+                        serde_json::to_string(key).unwrap_or_default(),
+                        canonical_json(&map[key])
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{{{body}}}")
+        }
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(canonical_json)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        other => other.to_string(),
+    }
+}
+
+pub fn plan_fingerprint(kind: &str, deployment_id: &str, payload_json: &str) -> String {
+    fingerprint(&format!("{kind}\0{deployment_id}\0{payload_json}"))
+}
+
+pub fn create(connection: &Connection, input: PlanInput<'_>) -> Result<Plan, String> {
+    if input.deployment_id.trim().is_empty() {
+        return Err("deployment_id 不能为空".to_string());
+    }
+    if input.kind.trim().is_empty() {
+        return Err("计划类型不能为空".to_string());
+    }
+    let payload_json = canonical_json(&input.payload);
+    let diff_hash = plan_fingerprint(input.kind, input.deployment_id, &payload_json);
+    let id = next_id("plan");
+    let expires_at = now() + input.ttl_seconds.max(60);
+    connection
+        .execute(
+            "INSERT INTO plans
+                (id, deployment_id, kind, payload_json, diff_hash, risk, created_by, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                &id,
+                input.deployment_id,
+                input.kind,
+                payload_json,
+                diff_hash,
+                input.risk,
+                input.created_by,
+                expires_at
+            ],
+        )
+        .map_err(|error| format!("创建计划失败: {error}"))?;
+    let plan = get(connection, &id)?;
+    let _ = audit::record(
+        connection,
+        AuditEvent {
+            actor: input.created_by,
+            action: "plan.create",
+            deployment_id: input.deployment_id,
+            plan_id: &id,
+            run_id: "",
+            detail: serde_json::json!({
+                "kind": input.kind,
+                "risk": input.risk,
+                "diffHash": diff_hash,
+            }),
+        },
+    );
+    Ok(plan)
+}
+
+pub fn get(connection: &Connection, plan_id: &str) -> Result<Plan, String> {
+    connection
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM plans WHERE id = ?1"),
+            [plan_id],
+            from_row,
+        )
+        .optional()
+        .map_err(|error| format!("读取计划失败: {error}"))?
+        .ok_or_else(|| format!("计划不存在: {plan_id}"))
+}
+
+pub fn list(
+    connection: &Connection,
+    status: Option<&str>,
+    limit: i64,
+) -> Result<Vec<Plan>, String> {
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {COLUMNS} FROM plans
+             WHERE (?1 IS NULL OR status = ?1)
+             ORDER BY created_at DESC
+             LIMIT ?2"
+        ))
+        .map_err(|error| format!("读取计划失败: {error}"))?;
+    let rows = statement
+        .query_map(params![status, limit.clamp(1, 200)], from_row)
+        .map_err(|error| format!("读取计划失败: {error}"))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| format!("读取计划失败: {error}"))
+}
+
+/// 用户批准计划；token 由 GUI 生成，数据库只保存指纹。
+pub fn approve(
+    connection: &Connection,
+    plan_id: &str,
+    token: &str,
+    approved_by: &str,
+    ttl_seconds: i64,
+) -> Result<String, String> {
+    if token.trim().len() < 8 {
+        return Err("审批 token 太短".to_string());
+    }
+    let plan = get(connection, plan_id)?;
+    let current = now();
+    if plan.status != "pending" {
+        return Err(format!("计划状态不是待审批: {}", plan.status));
+    }
+    if plan.expires_at <= current {
+        return Err("计划已过期".to_string());
+    }
+
+    let approval_id = next_id("approval");
+    let token_hash = fingerprint(token);
+    let expires_at = current + ttl_seconds.max(60);
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| format!("开启事务失败: {error}"))?;
+    transaction
+        .execute(
+            "INSERT INTO approvals (id, plan_id, token_hash, approved_by, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&approval_id, plan_id, token_hash, approved_by, expires_at],
+        )
+        .map_err(|error| format!("保存审批失败: {error}"))?;
+    let changed = transaction
+        .execute(
+            "UPDATE plans SET status = 'approved' WHERE id = ?1 AND status = 'pending'",
+            [plan_id],
+        )
+        .map_err(|error| format!("更新计划状态失败: {error}"))?;
+    if changed != 1 {
+        return Err("计划已被其他审批修改".to_string());
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("提交审批失败: {error}"))?;
+
+    let _ = audit::record(
+        connection,
+        AuditEvent {
+            actor: approved_by,
+            action: "plan.approve",
+            deployment_id: &plan.deployment_id,
+            plan_id,
+            run_id: "",
+            detail: serde_json::json!({"approvalId": approval_id, "expiresAt": expires_at}),
+        },
+    );
+    Ok(approval_id)
+}
+
+pub fn reject(connection: &Connection, plan_id: &str, actor: &str) -> Result<(), String> {
+    let plan = get(connection, plan_id)?;
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| format!("开启事务失败: {error}"))?;
+    transaction
+        .execute(
+            "UPDATE approvals SET consumed_at = datetime('now')
+             WHERE plan_id = ?1 AND consumed_at IS NULL",
+            [plan_id],
+        )
+        .map_err(|error| format!("关闭审批失败: {error}"))?;
+    let changed = transaction
+        .execute(
+            "UPDATE plans SET status = 'rejected'
+             WHERE id = ?1 AND status IN ('pending', 'approved')",
+            [plan_id],
+        )
+        .map_err(|error| format!("更新计划状态失败: {error}"))?;
+    if changed != 1 {
+        return Err("计划已执行或已关闭，不能再拒绝".to_string());
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("提交失败: {error}"))?;
+    let _ = audit::record(
+        connection,
+        AuditEvent {
+            actor,
+            action: "plan.reject",
+            deployment_id: &plan.deployment_id,
+            plan_id,
+            run_id: "",
+            detail: serde_json::json!({}),
+        },
+    );
+    Ok(())
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+/// 校验 token 并原子消费审批；成功后计划进入 running。
+pub fn consume(connection: &Connection, plan_id: &str, token: &str) -> Result<Plan, String> {
+    let plan = get(connection, plan_id)?;
+    let current = now();
+    if plan.status != "approved" {
+        return Err(format!("计划未获批准: {}", plan.status));
+    }
+    if plan.expires_at <= current {
+        return Err("计划已过期".to_string());
+    }
+    let token_hash = fingerprint(token);
+
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| format!("开启事务失败: {error}"))?;
+    let approval = transaction
+        .query_row(
+            "SELECT id, token_hash, expires_at
+             FROM approvals
+             WHERE plan_id = ?1 AND consumed_at IS NULL
+             ORDER BY approved_at DESC
+             LIMIT 1",
+            [plan_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| format!("读取审批失败: {error}"))?
+        .ok_or_else(|| "没有可用的审批记录".to_string())?;
+    if approval.2 <= current {
+        return Err("审批已过期".to_string());
+    }
+    if !constant_time_eq(approval.1.as_bytes(), token_hash.as_bytes()) {
+        return Err("审批 token 不匹配".to_string());
+    }
+    let consumed = transaction
+        .execute(
+            "UPDATE approvals SET consumed_at = datetime('now')
+             WHERE id = ?1 AND consumed_at IS NULL",
+            [&approval.0],
+        )
+        .map_err(|error| format!("消费审批失败: {error}"))?;
+    if consumed != 1 {
+        return Err("审批已被使用".to_string());
+    }
+    let changed = transaction
+        .execute(
+            "UPDATE plans SET status = 'running' WHERE id = ?1 AND status = 'approved'",
+            [plan_id],
+        )
+        .map_err(|error| format!("更新计划状态失败: {error}"))?;
+    if changed != 1 {
+        return Err("计划状态已变化".to_string());
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("提交失败: {error}"))?;
+
+    let _ = audit::record(
+        connection,
+        AuditEvent {
+            actor: "cli",
+            action: "plan.consume",
+            deployment_id: &plan.deployment_id,
+            plan_id,
+            run_id: "",
+            detail: serde_json::json!({"approvalId": approval.0}),
+        },
+    );
+    get(connection, plan_id)
+}
+
+pub fn finish(
+    connection: &Connection,
+    plan_id: &str,
+    status: &str,
+    detail: &str,
+) -> Result<(), String> {
+    if status != "succeeded" && status != "failed" {
+        return Err("计划结果只能是 succeeded 或 failed".to_string());
+    }
+    let changed = connection
+        .execute(
+            "UPDATE plans SET status = ?1 WHERE id = ?2 AND status = 'running'",
+            params![status, plan_id],
+        )
+        .map_err(|error| format!("更新计划结果失败: {error}"))?;
+    if changed != 1 {
+        return Err("计划不在执行中，无法写结果".to_string());
+    }
+    let detail = crate::redact::text(detail);
+    let detail = detail.chars().take(2000).collect::<String>();
+    let plan = get(connection, plan_id)?;
+    let _ = audit::record(
+        connection,
+        AuditEvent {
+            actor: "cli",
+            action: "plan.finish",
+            deployment_id: &plan.deployment_id,
+            plan_id,
+            run_id: "",
+            detail: serde_json::json!({"status": status, "result": detail}),
+        },
+    );
+    Ok(())
+}
+
+fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, String> {
+    match plan.kind.as_str() {
+        "db.backup" => {
+            let result = services::database::backup(state, data_dir, &plan.deployment_id)?;
+            serde_json::to_string(&result).map_err(|error| format!("结果编码失败: {error}"))
+        }
+        "db.migrate" => {
+            let backup = services::database::backup(state, data_dir, &plan.deployment_id)?;
+            let output = services::database::migrate(state, &plan.deployment_id)?;
+            Ok(serde_json::json!({"backup": backup, "output": output}).to_string())
+        }
+        other => Err(format!("暂不支持的计划类型: {other}")),
+    }
+}
+
+/// 校验审批、执行计划并写回结果。
+pub fn apply(
+    state: &AppState,
+    data_dir: &Path,
+    plan_id: &str,
+    token: &str,
+) -> Result<ApplyResult, String> {
+    let plan = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        consume(&connection, plan_id, token)?
+    };
+
+    let outcome = execute(state, data_dir, &plan);
+
+    {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        match &outcome {
+            Ok(result) => finish(&connection, plan_id, "succeeded", result)?,
+            Err(error) => {
+                let _ = finish(&connection, plan_id, "failed", error);
+            }
+        }
+    }
+
+    Ok(ApplyResult {
+        plan_id: plan.id,
+        kind: plan.kind,
+        result: outcome?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_db() -> (PathBuf, Connection) {
+        static TEST_DB: AtomicU64 = AtomicU64::new(1);
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "phadmin-plan-{millis}-{}.db",
+            TEST_DB.fetch_add(1, Ordering::Relaxed)
+        ));
+        let connection = Connection::open(&path).expect("connection");
+        crate::db::migrate(&connection).expect("schema");
+        connection
+            .execute_batch(
+                "INSERT INTO servers (id, name, host, environment, status, latency)
+                    VALUES ('s1', 's1', '127.0.0.1', 'test', 'running', '0');
+                 INSERT INTO projects (id, name, title) VALUES ('p1', 'p1', 'p1');
+                 INSERT INTO deployments (id, server_id, project_id, remote_path)
+                    VALUES ('deploy-1', 's1', 'p1', '/tmp/deploy-1');",
+            )
+            .expect("fixture");
+        (path, connection)
+    }
+
+    fn create_plan(connection: &Connection) -> Plan {
+        create(
+            connection,
+            PlanInput {
+                deployment_id: "deploy-1",
+                kind: "db.backup",
+                payload: serde_json::json!({"b": 2, "a": 1}),
+                risk: "low",
+                created_by: "test",
+                ttl_seconds: 600,
+            },
+        )
+        .expect("plan")
+    }
+
+    #[test]
+    fn canonical_json_sorts_object_keys() {
+        let left = canonical_json(&serde_json::json!({"b": 2, "a": 1}));
+        let right = canonical_json(&serde_json::json!({"a": 1, "b": 2}));
+        assert_eq!(left, right);
+    }
+
+    #[test]
+    fn approval_is_bound_to_plan_and_consumed_once() {
+        let (path, connection) = temp_db();
+        let plan = create_plan(&connection);
+        approve(&connection, &plan.id, "token-12345678", "gui", 600).expect("approve");
+
+        let running = consume(&connection, &plan.id, "token-12345678").expect("consume");
+        assert_eq!(running.status, "running");
+        assert!(consume(&connection, &plan.id, "token-12345678").is_err());
+
+        finish(&connection, &plan.id, "succeeded", "done").expect("finish");
+        assert_eq!(get(&connection, &plan.id).expect("get").status, "succeeded");
+
+        drop(connection);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn wrong_token_and_rejection_are_refused() {
+        let (path, connection) = temp_db();
+        let plan = create_plan(&connection);
+        approve(&connection, &plan.id, "token-12345678", "gui", 600).expect("approve");
+        assert!(consume(&connection, &plan.id, "token-87654321").is_err());
+
+        reject(&connection, &plan.id, "gui").expect("reject");
+        assert!(consume(&connection, &plan.id, "token-12345678").is_err());
+
+        drop(connection);
+        let _ = std::fs::remove_file(path);
+    }
+}

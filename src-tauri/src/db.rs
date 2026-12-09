@@ -141,6 +141,16 @@ pub fn open_read_only(path: &Path) -> Result<Connection, Box<dyn Error>> {
 }
 
 pub fn open(path: &Path) -> Result<Connection, Box<dyn Error>> {
+    let connection = open_rw(path)?;
+    migrate(&connection)?;
+    // 不再自动灌入演示数据：工作区从空开始，由用户在 UI 中创建。
+    Ok(connection)
+}
+
+/// 打开读写连接但**不执行 migration**。
+///
+/// CLI 写操作先用 `schema_version` 校验版本，避免旧 CLI 改坏新库。
+pub fn open_rw(path: &Path) -> Result<Connection, Box<dyn Error>> {
     let connection = Connection::open(path)?;
     // DELETE 日志模式：数据库保持单文件；写入瞬间会出现 -journal，提交后自动删除。
     // 桌面端是单进程访问，不需要 WAL 的并发读能力。
@@ -149,8 +159,6 @@ pub fn open(path: &Path) -> Result<Connection, Box<dyn Error>> {
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;",
     )?;
-    migrate(&connection)?;
-    // 不再自动灌入演示数据：工作区从空开始，由用户在 UI 中创建。
     Ok(connection)
 }
 

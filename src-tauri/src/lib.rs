@@ -12,9 +12,12 @@ mod diagnostics;
 mod env_vars;
 mod environment;
 mod ftp_browser;
+mod hash;
 mod host_nginx;
 mod lock;
 mod models;
+mod plan;
+mod plan_commands;
 mod project_create;
 mod project_ops;
 mod redact;
@@ -173,6 +176,9 @@ pub fn run() {
             commands::list_runs,
             commands::list_deploy_runs,
             commands::read_run_log,
+            plan_commands::list_pending_plans,
+            plan_commands::approve_plan,
+            plan_commands::reject_plan,
             deploy::start_deploy,
             deploy::preview_deploy_plan,
             runner::run_command,

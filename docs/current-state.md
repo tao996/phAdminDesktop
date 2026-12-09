@@ -542,3 +542,13 @@ cargo fmt --check
 - `services.rs` 拆为 `services/containers.rs` 与 `services/database.rs`，数据库备份/恢复逻辑可由 CLI 复用；
 - `phadmin-cli` 新增 `schema`、`db backups`、`db backup`（备份只写本地文件，不改线上）；
 - 验证：`cargo test --lib` 82 passed；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 通过。
+
+## AI 计划与审批（2026-12-09）
+
+- 新增 `plan.rs`：计划创建（不可变 payload + FNV 指纹）、列表、审批、一次性消费、完成/拒绝，所有状态变化写 `audit_events`；
+- `phadmin-cli` 新增 `plan create|list|show` 与 `apply <plan_id> --approval <token>`；
+- `apply` 当前支持 `db.backup`、`db.migrate`；`db.migrate` 执行前自动备份数据库；
+- 新增 `db::open_rw`：CLI 写操作先校验 `schema_version` 再打开读写连接，不自动迁移；
+- `AppState::new` 统一 GUI 与 CLI 的进程状态构造；
+- Tauri 审批命令 `list_pending_plans` / `approve_plan` / `reject_plan` 已就绪，审批 UI 待做；
+- 验证：`cargo test --lib` 87 passed；CLI 冒烟（临时库）创建/列表/查看正常，未审批 `apply` 被拒绝。

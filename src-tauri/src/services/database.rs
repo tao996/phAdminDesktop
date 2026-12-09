@@ -240,6 +240,36 @@ pub fn download(
     Ok(destination.to_string_lossy().to_string())
 }
 
+/// 在服务器执行结构迁移（`php artisan migration r`）。
+pub fn migrate(state: &AppState, deployment_id: &str) -> Result<String, String> {
+    let context = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        crate::deploy_context::load(&connection, deployment_id)?
+    };
+    if context.target.kind == "filesystem" {
+        return Err("filesystem 目标没有容器，数据库运维命令不可用".to_string());
+    }
+    let args = [
+        "compose",
+        "exec",
+        "-T",
+        "php",
+        "php",
+        "artisan",
+        "migration",
+        "r",
+    ]
+    .map(str::to_string);
+    let (success, output) = runner::capture_target_command(&context.target, "docker", &args)?;
+    if !success {
+        return Err(format!("迁移失败: {}", output.trim()));
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

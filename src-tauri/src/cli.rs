@@ -6,7 +6,7 @@ use chrono::{DateTime, Local};
 
 use crate::db;
 use crate::diagnostics::{self, DiagnosticReport};
-use crate::{AppState, services};
+use crate::{AppState, plan, services};
 
 const HELP: &str = r#"PhAdmin Desktop 诊断命令行
 
@@ -15,6 +15,10 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli schema
   phadmin-cli db backups <项目>
   phadmin-cli db backup <项目>
+  phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high]
+  phadmin-cli plan list [--status 状态] [--limit N]
+  phadmin-cli plan show <plan_id>
+  phadmin-cli apply <plan_id> --approval <token>
   phadmin-cli diagnose <项目或部署ID> [--format markdown|json] [--output 文件]
   phadmin-cli error <项目或部署ID>     diagnose 的别名
   phadmin-cli logs <项目> [--source app|php|nginx|nginx-error]
@@ -22,7 +26,8 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli export <项目> [--output 文件]
 
 说明:
-  - 只读：不会修改服务器、数据库或项目文件
+  - 默认只读；plan create / apply / db backup 会写本地 SQLite 或本地备份文件
+  - apply 必须带 GUI 审批后得到的一次性 token
   - 日志在输出前会脱敏 password/token/secret 等字段
   - 规则只分析最近 120 分钟日志
   - 可用 PHADMIN_DB 环境变量指定数据库路径
@@ -120,7 +125,7 @@ fn schema_info() -> Result<String, String> {
     }
 }
 
-fn open_cli_state() -> Result<AppState, String> {
+fn open_cli_read_connection() -> Result<rusqlite::Connection, String> {
     let path = database_path()?;
     if !path.is_file() {
         return Err(format!(
@@ -128,8 +133,30 @@ fn open_cli_state() -> Result<AppState, String> {
             path.display()
         ));
     }
-    let connection =
-        db::open_read_only(&path).map_err(|error| format!("打开数据库失败: {error}"))?;
+    db::open_read_only(&path).map_err(|error| format!("打开数据库失败: {error}"))
+}
+
+fn open_cli_state() -> Result<AppState, String> {
+    let connection = open_cli_read_connection()?;
+    let version = db::schema_version(&connection)?;
+    if version != db::SCHEMA_VERSION {
+        return Err(format!(
+            "数据库 schema 版本不一致（数据库 {version}，CLI {}），请先启动桌面端完成升级",
+            db::SCHEMA_VERSION
+        ));
+    }
+    Ok(AppState::new(connection))
+}
+
+fn open_cli_write_state() -> Result<AppState, String> {
+    let path = database_path()?;
+    if !path.is_file() {
+        return Err(format!(
+            "数据库不存在: {}\n请先启动一次 PhAdmin Desktop",
+            path.display()
+        ));
+    }
+    let connection = db::open_rw(&path).map_err(|error| format!("打开数据库失败: {error}"))?;
     let version = db::schema_version(&connection)?;
     if version != db::SCHEMA_VERSION {
         return Err(format!(
@@ -170,6 +197,145 @@ fn run_db(args: &[String]) -> Result<(), String> {
         }
         other => Err(format!("未知 db 操作: {other}\n{usage}")),
     }
+}
+
+fn parse_json_arg(raw: &str, name: &str) -> Result<serde_json::Value, String> {
+    raw.parse::<serde_json::Value>()
+        .map_err(|error| format!("{name} 不是合法 JSON: {error}"))
+}
+
+fn run_plan(args: &[String]) -> Result<(), String> {
+    let usage = "用法:
+  phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high]
+  phadmin-cli plan list [--status 状态] [--limit N]
+  phadmin-cli plan show <plan_id>";
+    let action = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    match action {
+        "create" => {
+            let target = args.get(1).ok_or_else(|| usage.to_string())?;
+            let kind = args.get(2).ok_or_else(|| usage.to_string())?;
+            let mut payload = serde_json::json!({});
+            let mut risk = "low".to_string();
+            let mut index = 3;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--payload" => {
+                        index += 1;
+                        let raw = args.get(index).ok_or("--payload 需要 JSON")?;
+                        payload = parse_json_arg(raw, "--payload")?;
+                    }
+                    "--risk" => {
+                        index += 1;
+                        risk = args.get(index).ok_or("--risk 需要值")?.clone();
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let state = open_cli_write_state()?;
+            let deployment_id = {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|error| format!("数据库连接被占用: {error}"))?;
+                db::resolve_project_deployment(&connection, target)?
+                    .ok_or_else(|| format!("项目不存在: {target}"))?
+            };
+            let connection = state
+                .db
+                .lock()
+                .map_err(|error| format!("数据库连接被占用: {error}"))?;
+            let created = plan::create(
+                &connection,
+                plan::PlanInput {
+                    deployment_id: &deployment_id,
+                    kind,
+                    payload,
+                    risk: &risk,
+                    created_by: "cli",
+                    ttl_seconds: plan::PLAN_TTL_SECONDS,
+                },
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&created)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        "list" => {
+            let mut status: Option<String> = None;
+            let mut limit = 20i64;
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--status" => {
+                        index += 1;
+                        status = Some(args.get(index).ok_or("--status 需要值")?.clone());
+                    }
+                    "--limit" => {
+                        index += 1;
+                        limit = args
+                            .get(index)
+                            .ok_or("--limit 需要数字")?
+                            .parse()
+                            .map_err(|_| "--limit 必须是数字".to_string())?;
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let connection = open_cli_read_connection()?;
+            let plans = plan::list(&connection, status.as_deref(), limit)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&plans)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        "show" => {
+            let plan_id = args.get(1).ok_or_else(|| usage.to_string())?;
+            let connection = open_cli_read_connection()?;
+            let found = plan::get(&connection, plan_id)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&found)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        other => Err(format!("未知 plan 操作: {other}\n{usage}")),
+    }
+}
+
+fn run_apply(args: &[String]) -> Result<(), String> {
+    let usage = "用法: phadmin-cli apply <plan_id> --approval <token>";
+    let plan_id = args.first().ok_or_else(|| usage.to_string())?;
+    let mut token: Option<String> = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--approval" => {
+                index += 1;
+                token = Some(args.get(index).ok_or("--approval 需要 token")?.clone());
+            }
+            other => return Err(format!("未知参数: {other}\n{usage}")),
+        }
+        index += 1;
+    }
+    let token = token.ok_or_else(|| usage.to_string())?;
+    let state = open_cli_write_state()?;
+    let data_dir = app_data_dir()?;
+    let result = plan::apply(&state, &data_dir, plan_id, &token)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&result).map_err(|error| format!("输出失败: {error}"))?
+    );
+    Ok(())
 }
 
 fn resolve_deployment(connection: &rusqlite::Connection, query: &str) -> Result<String, String> {
@@ -417,6 +583,8 @@ pub fn run() -> Result<(), String> {
         "projects" => print!("{}", project_list()?),
         "schema" => print!("{}", schema_info()?),
         "db" => run_db(rest)?,
+        "plan" => run_plan(rest)?,
+        "apply" => run_apply(rest)?,
         "diagnose" | "error" => run_diagnose(rest)?,
         "logs" => run_logs(rest)?,
         "containers" => run_containers(rest)?,
