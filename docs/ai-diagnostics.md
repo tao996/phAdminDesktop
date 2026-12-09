@@ -42,6 +42,9 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd plan create yihe db.migrate --risk medium
 # 只迁移指定模块（避免其它模块的数据库配置问题阻塞）
 .\phadmin-cli.cmd plan create yihe db.migrate --risk medium --payload '{"module":"tao"}'
+# 同步代码（items 为空表示全部同步项）
+.\phadmin-cli.cmd plan create yihe sync --risk medium
+.\phadmin-cli.cmd plan create yihe sync --risk medium --payload '{"items":["sync-item-id"]}'
 .\phadmin-cli.cmd plan list --status pending
 .\phadmin-cli.cmd plan show <plan_id>
 .\phadmin-cli.cmd apply <plan_id> --approval <token>

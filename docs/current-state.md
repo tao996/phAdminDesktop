@@ -560,3 +560,11 @@ cargo fmt --check
 - 「拒绝」：`reject_plan` 关闭计划及未使用审批；
 - AI 执行：`phadmin-cli apply <plan_id> --approval <token>`；
 - 验证：`npm run typecheck`、`npm run build` 通过。
+
+## 同步计划与执行锁（2026-12-09）
+
+- 新增 `services/sync.rs`：git / bundle / ftp 的阻塞式同步实现，供计划执行器使用；
+- `sync` 计划类型：payload `{"items":[...]}`，为空表示按 sort 顺序全部同步；任一失败中止并返回部分日志；
+- `plan::apply` 先获取跨进程 deployment 锁再消费审批，锁冲突不消耗 token，执行结束释放；
+- GUI 的 git 流式同步暂未合并到服务层（后续收口）；
+- 验证：`cargo test --lib` 95 passed；clippy / fmt 通过。

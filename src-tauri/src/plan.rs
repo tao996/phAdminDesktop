@@ -434,6 +434,21 @@ fn execute(state: &AppState, data_dir: &Path, plan: &Plan) -> Result<String, Str
             let output = services::database::migrate(state, &plan.deployment_id, module)?;
             Ok(serde_json::json!({"backup": backup, "output": output}).to_string())
         }
+        "sync" => {
+            let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
+            let item_ids = payload
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            services::sync::sync_items(state, data_dir, &plan.deployment_id, &item_ids)
+        }
         other => Err(format!("暂不支持的计划类型: {other}")),
     }
 }
@@ -445,21 +460,63 @@ pub fn apply(
     plan_id: &str,
     token: &str,
 ) -> Result<ApplyResult, String> {
+    apply_with(state, plan_id, token, |plan| execute(state, data_dir, plan))
+}
+
+fn apply_with<F>(
+    state: &AppState,
+    plan_id: &str,
+    token: &str,
+    execute: F,
+) -> Result<ApplyResult, String>
+where
+    F: FnOnce(&Plan) -> Result<String, String>,
+{
     let plan = {
         let connection = state
             .db
             .lock()
             .map_err(|error| format!("数据库连接被占用: {error}"))?;
-        consume(&connection, plan_id, token)?
+        get(&connection, plan_id)?
+    };
+    let lock_owner = format!("apply:{plan_id}");
+    {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        // 先拿跨进程锁再消费审批：拿不到锁时审批仍然有效，可以稍后重试。
+        crate::lock::acquire(
+            &connection,
+            &plan.deployment_id,
+            &lock_owner,
+            plan_id,
+            crate::lock::DEFAULT_TTL_SECONDS,
+        )?;
+    }
+
+    let plan = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        match consume(&connection, plan_id, token) {
+            Ok(plan) => plan,
+            Err(error) => {
+                let _ = crate::lock::release(&connection, &plan.deployment_id, &lock_owner);
+                return Err(error);
+            }
+        }
     };
 
-    let outcome = execute(state, data_dir, &plan);
+    let outcome = execute(&plan);
 
     {
         let connection = state
             .db
             .lock()
             .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        let _ = crate::lock::release(&connection, &plan.deployment_id, &lock_owner);
         match &outcome {
             Ok(result) => finish(&connection, plan_id, "succeeded", result)?,
             Err(error) => {
@@ -554,6 +611,58 @@ mod tests {
         assert!(consume(&connection, &plan.id, "token-12345678").is_err());
 
         drop(connection);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn apply_takes_the_deployment_lock_and_records_result() {
+        let (path, connection) = temp_db();
+        let plan = create_plan(&connection);
+        approve(&connection, &plan.id, "token-12345678", "gui", 600).expect("approve");
+        let state = AppState::new(connection);
+
+        let result = apply_with(&state, &plan.id, "token-12345678", |_| Ok("ok".to_string()))
+            .expect("apply");
+        assert_eq!(result.result, "ok");
+
+        let connection = state.db.lock().expect("db");
+        assert!(
+            crate::lock::current(&connection, "deploy-1")
+                .expect("lock")
+                .is_none()
+        );
+        assert_eq!(get(&connection, &plan.id).expect("get").status, "succeeded");
+        drop(connection);
+        drop(state);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn lock_conflict_does_not_consume_the_approval() {
+        let (path, connection) = temp_db();
+        let plan = create_plan(&connection);
+        approve(&connection, &plan.id, "token-12345678", "gui", 600).expect("approve");
+        let state = AppState::new(connection);
+        let other = Connection::open(&path).expect("other connection");
+        crate::lock::acquire(&other, "deploy-1", "other-owner", "run-x", 600).expect("hold lock");
+
+        let error = apply_with(&state, &plan.id, "token-12345678", |_| Ok("ok".to_string()))
+            .expect_err("lock conflict");
+        assert!(error.contains("占用"));
+
+        let connection = state.db.lock().expect("db");
+        assert_eq!(get(&connection, &plan.id).expect("get").status, "approved");
+        let open_approvals: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM approvals WHERE plan_id = ?1 AND consumed_at IS NULL",
+                [&plan.id],
+                |row| row.get(0),
+            )
+            .expect("count");
+        assert_eq!(open_approvals, 1);
+        drop(connection);
+        drop(other);
+        drop(state);
         let _ = std::fs::remove_file(path);
     }
 }
