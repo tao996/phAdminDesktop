@@ -1211,6 +1211,7 @@ function App() {
         onEditServer={(serverId) => setServerDialog({ serverId })}
         onAddServer={() => setServerDialog({})}
         onOpenTemplates={() => setShowTemplates(true)}
+        onOpenPalette={() => setShowPalette(true)}
         onOpenSettings={() => setShowSettings(true)}
       />
 
