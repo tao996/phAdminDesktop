@@ -5000,3 +5000,7 @@ select:focus-visible,
 .policy-row input {
   accent-color: var(--accent);
 }
+
+.policy-row .input {
+  width: 200px;
+}

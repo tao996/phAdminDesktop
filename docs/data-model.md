@@ -516,14 +516,17 @@ CREATE TABLE deployment_policies (
   allow_json         TEXT NOT NULL DEFAULT '["read","plan"]',
   approval_level     TEXT NOT NULL DEFAULT 'always',
   maintenance_window TEXT NOT NULL DEFAULT '',
-  policy_json        TEXT NOT NULL DEFAULT '{}',  -- {"rollbackConfigOnFailure":true,"autoApproveAi":false}
+  policy_json        TEXT NOT NULL DEFAULT '{}',  -- {"rollbackConfigOnFailure":true,"autoApproveAi":false,"allowAiApply":true,"frozen":false,"maintenanceWindow":""}
   updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
 );
 ```
 
-`policy_json` 当前存失败处理与测试环境开关：
+`policy_json` 当前存治理与失败处理：
 - `rollbackConfigOnFailure`（默认 `true`）：部署计划失败时是否恢复本次上传前的配置；
-- `autoApproveAi`（默认 `false`）：是否允许 AI/CLI 创建计划后自动批准并拿到一次性 token；只应在测试/虚拟机部署开启。
+- `autoApproveAi`（默认 `false`）：是否允许 AI/CLI 创建计划后自动批准并拿到一次性 token；只应在测试/虚拟机部署开启；
+- `allowAiApply`（默认 `true`）：关闭后拒绝执行该部署的计划；
+- `frozen`（默认 `false`）：变更冻结，拒绝所有 apply；
+- `maintenanceWindow`（默认空）：`HH:MM-HH:MM`，支持跨天，空表示不限。
 桌面端或 `phadmin-cli policy set` 修改。
 
 索引：`plans(deployment_id, created_at DESC)`、`approvals(plan_id)`、

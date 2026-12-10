@@ -1041,6 +1041,9 @@ export async function listAuditEvents(
 export interface DeployPolicy {
   rollbackConfigOnFailure: boolean;
   autoApproveAi: boolean;
+  allowAiApply: boolean;
+  frozen: boolean;
+  maintenanceWindow: string;
 }
 
 export interface DeploymentPolicyView {

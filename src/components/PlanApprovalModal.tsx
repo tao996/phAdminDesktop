@@ -656,6 +656,43 @@ export function PlanApprovalModal({
                         虚拟机）
                       </span>
                     </label>
+                    <label className="policy-row">
+                      <input
+                        type="checkbox"
+                        checked={row.policy.allowAiApply}
+                        onChange={(event) =>
+                          updatePolicy(row.deploymentId, {
+                            allowAiApply: event.target.checked,
+                          })
+                        }
+                      />
+                      <span>允许执行该部署的计划（allowAiApply）</span>
+                    </label>
+                    <label className="policy-row">
+                      <input
+                        type="checkbox"
+                        checked={row.policy.frozen}
+                        onChange={(event) =>
+                          updatePolicy(row.deploymentId, {
+                            frozen: event.target.checked,
+                          })
+                        }
+                      />
+                      <span>变更冻结：拒绝所有 apply（frozen）</span>
+                    </label>
+                    <label className="policy-row">
+                      <span>维护窗口</span>
+                      <input
+                        className="input mono"
+                        placeholder="HH:MM-HH:MM（留空不限）"
+                        value={row.policy.maintenanceWindow}
+                        onChange={(event) =>
+                          updatePolicy(row.deploymentId, {
+                            maintenanceWindow: event.target.value,
+                          })
+                        }
+                      />
+                    </label>
                     <div className="plan-actions">
                       <button
                         type="button"

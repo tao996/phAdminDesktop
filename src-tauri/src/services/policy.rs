@@ -13,6 +13,12 @@ pub struct DeployPolicy {
     /// 是否允许 AI/CLI 在创建计划后自动批准并拿到一次性 token。
     /// 默认关闭；只应在测试 / 虚拟机部署上开启。
     pub auto_approve_ai: bool,
+    /// 是否允许执行该部署的计划；关闭后 apply 直接拒绝。
+    pub allow_ai_apply: bool,
+    /// 变更冻结：拒绝所有 apply。
+    pub frozen: bool,
+    /// 维护窗口 `HH:MM-HH:MM`（可跨天）；空表示不限。
+    pub maintenance_window: String,
 }
 
 impl Default for DeployPolicy {
@@ -20,6 +26,9 @@ impl Default for DeployPolicy {
         Self {
             rollback_config_on_failure: true,
             auto_approve_ai: false,
+            allow_ai_apply: true,
+            frozen: false,
+            maintenance_window: String::new(),
         }
     }
 }
@@ -35,6 +44,20 @@ pub fn parse(raw: &str) -> DeployPolicy {
             .get("autoApproveAi")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
+        allow_ai_apply: value
+            .get("allowAiApply")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
+        frozen: value
+            .get("frozen")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        maintenance_window: value
+            .get("maintenanceWindow")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
     }
 }
 
@@ -165,6 +188,7 @@ mod tests {
             &DeployPolicy {
                 rollback_config_on_failure: false,
                 auto_approve_ai: true,
+                ..Default::default()
             },
         )
         .expect("save");

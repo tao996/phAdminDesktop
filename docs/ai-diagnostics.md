@@ -74,6 +74,10 @@ src-tauri/target/debug/phadmin-cli.exe
 # 仅测试/虚拟机：允许 AI 创建计划后自动拿到一次性 token（执行前仍应向用户确认）
 .\phadmin-cli.cmd policy set yihe --auto-approve-ai true
 .\phadmin-cli.cmd plan create yihe db.backup --risk low --auto-approve
+# 变更冻结 / 维护窗口 / 关闭执行
+.\phadmin-cli.cmd policy set yihe --frozen true
+.\phadmin-cli.cmd policy set yihe --maintenance-window "22:00-06:00"
+.\phadmin-cli.cmd policy set yihe --allow-ai-apply false
 # 生成并上传配置（payload 可写 {"backup":false} 关闭上传前备份）
 .\phadmin-cli.cmd plan create yihe config --risk medium
 # 只生成到本地目录 / 对比线上文件（不修改）

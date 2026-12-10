@@ -30,7 +30,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli config generate <项目>
   phadmin-cli config status <项目>
   phadmin-cli policy show <项目>
-  phadmin-cli policy set <项目> [--rollback-config true|false] [--auto-approve-ai true|false]
+  phadmin-cli policy set <项目> [--rollback-config true|false] [--auto-approve-ai true|false] [--allow-ai-apply true|false] [--frozen true|false] [--maintenance-window HH:MM-HH:MM]
   phadmin-cli release list <项目> [--limit N]
   phadmin-cli release show <release_id>
   phadmin-cli release diff <release_id> [--against <release_id>]
@@ -799,7 +799,7 @@ fn run_config(args: &[String]) -> Result<(), String> {
 }
 
 fn run_policy(args: &[String]) -> Result<(), String> {
-    let usage = "用法: phadmin-cli policy show <项目> | policy set <项目> [--rollback-config true|false] [--auto-approve-ai true|false]";
+    let usage = "用法: phadmin-cli policy show <项目> | policy set <项目> [--rollback-config true|false] [--auto-approve-ai true|false] [--allow-ai-apply true|false] [--frozen true|false] [--maintenance-window HH:MM-HH:MM]";
     let action = args
         .first()
         .map(String::as_str)
@@ -822,11 +822,14 @@ fn run_policy(args: &[String]) -> Result<(), String> {
         "set" => {
             let mut rollback: Option<bool> = None;
             let mut auto_approve: Option<bool> = None;
+            let mut allow_ai_apply: Option<bool> = None;
+            let mut frozen: Option<bool> = None;
+            let mut maintenance_window: Option<String> = None;
             let mut index = 2;
             while index < args.len() {
                 let flag = args[index].as_str();
                 match flag {
-                    "--rollback-config" | "--auto-approve-ai" => {
+                    "--rollback-config" | "--auto-approve-ai" | "--allow-ai-apply" | "--frozen" => {
                         index += 1;
                         let raw = args.get(index).ok_or(format!("{flag} 需要 true/false"))?;
                         let value = match raw.as_str() {
@@ -834,17 +837,31 @@ fn run_policy(args: &[String]) -> Result<(), String> {
                             "false" => false,
                             other => return Err(format!("{flag} 只能是 true/false: {other}")),
                         };
-                        if flag == "--rollback-config" {
-                            rollback = Some(value);
-                        } else {
-                            auto_approve = Some(value);
+                        match flag {
+                            "--rollback-config" => rollback = Some(value),
+                            "--auto-approve-ai" => auto_approve = Some(value),
+                            "--allow-ai-apply" => allow_ai_apply = Some(value),
+                            _ => frozen = Some(value),
                         }
+                    }
+                    "--maintenance-window" => {
+                        index += 1;
+                        maintenance_window = Some(
+                            args.get(index)
+                                .ok_or("--maintenance-window 需要 HH:MM-HH:MM（传空字符串清除）")?
+                                .clone(),
+                        );
                     }
                     other => return Err(format!("未知参数: {other}\n{usage}")),
                 }
                 index += 1;
             }
-            if rollback.is_none() && auto_approve.is_none() {
+            if rollback.is_none()
+                && auto_approve.is_none()
+                && allow_ai_apply.is_none()
+                && frozen.is_none()
+                && maintenance_window.is_none()
+            {
                 return Err(usage.to_string());
             }
             let state = open_cli_write_state()?;
@@ -859,6 +876,15 @@ fn run_policy(args: &[String]) -> Result<(), String> {
             }
             if let Some(value) = auto_approve {
                 policy.auto_approve_ai = value;
+            }
+            if let Some(value) = allow_ai_apply {
+                policy.allow_ai_apply = value;
+            }
+            if let Some(value) = frozen {
+                policy.frozen = value;
+            }
+            if let Some(value) = maintenance_window {
+                policy.maintenance_window = value.trim().to_string();
             }
             services::policy::save(&connection, &deployment_id, &policy)?;
             println!(

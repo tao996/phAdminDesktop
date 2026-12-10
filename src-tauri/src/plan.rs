@@ -437,6 +437,49 @@ pub fn finish(
     Ok(())
 }
 
+/// 维护窗口 `HH:MM-HH:MM`（可跨天）；空窗口不限制。
+pub fn in_maintenance_window(window: &str, now: chrono::NaiveTime) -> Result<bool, String> {
+    let window = window.trim();
+    if window.is_empty() {
+        return Ok(true);
+    }
+    let (start, end) = window
+        .split_once('-')
+        .ok_or_else(|| format!("维护窗口格式应为 HH:MM-HH:MM: {window}"))?;
+    let parse = |value: &str| {
+        chrono::NaiveTime::parse_from_str(value.trim(), "%H:%M")
+            .map_err(|_| format!("维护窗口时间不合法: {value}"))
+    };
+    let start = parse(start)?;
+    let end = parse(end)?;
+    Ok(if start <= end {
+        now >= start && now <= end
+    } else {
+        now >= start || now <= end
+    })
+}
+
+/// 执行前的治理检查：能力开关、变更冻结、维护窗口。
+fn check_apply_policy(state: &AppState, deployment_id: &str) -> Result<(), String> {
+    let policy = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        services::policy::load(&connection, deployment_id)?
+    };
+    if !policy.allow_ai_apply {
+        return Err("该部署未允许执行计划（策略 allowAiApply=false）".to_string());
+    }
+    if policy.frozen {
+        return Err("该部署处于变更冻结状态（策略 frozen=true）".to_string());
+    }
+    if !in_maintenance_window(&policy.maintenance_window, chrono::Local::now().time())? {
+        return Err(format!("当前不在维护窗口 {} 内", policy.maintenance_window));
+    }
+    Ok(())
+}
+
 /// 按部署策略回滚本次配置上传；策略关闭或没有配置时返回 None。
 fn rollback_config_on_failure(
     state: &AppState,
@@ -916,6 +959,7 @@ where
             .map_err(|error| format!("数据库连接被占用: {error}"))?;
         get(&connection, plan_id)?
     };
+    check_apply_policy(state, &plan.deployment_id)?;
     let lock_owner = format!("apply:{plan_id}");
     {
         let connection = state
@@ -1187,6 +1231,55 @@ mod tests {
         consume(&connection, &plan.id, &token).expect("consume");
 
         drop(connection);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn maintenance_window_handles_day_and_overnight_ranges() {
+        let at =
+            |hour, minute| chrono::NaiveTime::from_hms_opt(hour, minute, 0).expect("valid time");
+        assert!(in_maintenance_window("", at(12, 0)).expect("any"));
+        assert!(in_maintenance_window("09:00-17:00", at(10, 0)).expect("inside"));
+        assert!(in_maintenance_window("09:00-17:00", at(17, 0)).expect("end"));
+        assert!(!in_maintenance_window("09:00-17:00", at(8, 59)).expect("outside"));
+        assert!(in_maintenance_window("22:00-06:00", at(23, 0)).expect("overnight"));
+        assert!(in_maintenance_window("22:00-06:00", at(2, 0)).expect("overnight"));
+        assert!(!in_maintenance_window("22:00-06:00", at(12, 0)).expect("outside"));
+        assert!(in_maintenance_window("bad", at(12, 0)).is_err());
+    }
+
+    #[test]
+    fn frozen_policy_blocks_apply_without_consuming_the_approval() {
+        let (path, connection) = temp_db();
+        let plan = create_plan(&connection);
+        approve(&connection, &plan.id, "token-12345678", "gui", 600).expect("approve");
+        crate::services::policy::save(
+            &connection,
+            "deploy-1",
+            &crate::services::policy::DeployPolicy {
+                frozen: true,
+                ..Default::default()
+            },
+        )
+        .expect("policy");
+        let state = AppState::new(connection);
+
+        let error = apply_with(&state, &plan.id, "token-12345678", |_| Ok("ok".to_string()))
+            .expect_err("frozen policy");
+        assert!(error.contains("冻结"), "{error}");
+
+        let connection = state.db.lock().expect("db");
+        assert_eq!(get(&connection, &plan.id).expect("get").status, "approved");
+        let open_approvals: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM approvals WHERE plan_id = ?1 AND consumed_at IS NULL",
+                [&plan.id],
+                |row| row.get(0),
+            )
+            .expect("count");
+        assert_eq!(open_approvals, 1);
+        drop(connection);
+        drop(state);
         let _ = std::fs::remove_file(path);
     }
 
