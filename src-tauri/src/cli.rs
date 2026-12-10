@@ -23,6 +23,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli db local <项目>
   phadmin-cli db local-set <项目> --database 库名 [--host H] [--port P] [--user U] [--password P]
   phadmin-cli db import <项目> --file 相对路径 --tables a,b
+  phadmin-cli db prune-backups <项目> --keep N
   phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high]
   phadmin-cli plan list [--status 状态] [--limit N]
   phadmin-cli plan show <plan_id>
@@ -200,7 +201,7 @@ pub(crate) fn open_cli_write_state() -> Result<AppState, String> {
 }
 
 fn run_db(args: &[String]) -> Result<(), String> {
-    let usage = "用法: phadmin-cli db backups|backup|status|plan|migrate-plan|pull|push-plan|local|local-set|import <项目>";
+    let usage = "用法: phadmin-cli db backups|backup|status|plan|migrate-plan|pull|push-plan|local|local-set|import|prune-backups <项目>";
     let action = args
         .first()
         .map(String::as_str)
@@ -621,6 +622,29 @@ fn run_db(args: &[String]) -> Result<(), String> {
                 serde_json::to_string_pretty(&result)
                     .map_err(|error| format!("输出失败: {error}"))?
             );
+            Ok(())
+        }
+        "prune-backups" => {
+            let mut keep: Option<usize> = None;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--keep" => {
+                        index += 1;
+                        keep = Some(
+                            args.get(index)
+                                .ok_or("--keep 需要数字")?
+                                .parse()
+                                .map_err(|_| "--keep 必须是数字".to_string())?,
+                        );
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let keep = keep.ok_or_else(|| usage.to_string())?;
+            let removed = services::database::prune_backups(&data_dir, &deployment_id, keep)?;
+            println!("已删除 {removed} 份本地备份，保留最近 {keep} 份");
             Ok(())
         }
         other => Err(format!("未知 db 操作: {other}\n{usage}")),

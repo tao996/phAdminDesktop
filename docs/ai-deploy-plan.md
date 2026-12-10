@@ -23,7 +23,7 @@
 > - ✅ M3 部分完成：计划支持 `db.backup` / `db.migrate` / `db.restore`（恢复前快照）/ `db.seed` / `db.push`；`db status`（迁移版本/待执行）、`db plan`（文件清单/高风险写法）、`db pull`（只读导出 + 脱敏）、`db push-plan`（checksum + 表白名单）、`db import`（导入本机 MySQL）已接入 CLI；GUI 数据库面板可查看迁移状态。
 > - ✅ M4 开始：`phadmin-cli mcp` stdio MCP server（10 个工具 + 2 个资源，只读/计划/执行注解），客户端接入文档见 `docs/mcp.md`；GUI「AI 操作中心」支持待审批 / 执行中 / 历史 / 审计 / 策略与回滚计划，计划结果写回 `plans.result`（schema 4）；测试环境可通过策略 `autoApproveAi` 让 AI 取得一次性 token，执行前仍需向用户确认；MCP 支持 `progressToken` 进度通知。
 > - ✅ M5 开始：策略执行约束（`allowAiApply` / `frozen` / `maintenanceWindow`）在计划执行前生效，被拒绝不消耗 token；MCP 每会话 `apply_plan` 次数上限（默认 10）；审计事件可导出（CLI + GUI）；计划结束时可通过 webhook 通知；`release.promote` 支持同项目的 staging → prod 晋级；桌面端轮询计划状态并弹系统通知。
-> - ⏳ 下一步：M5 可选项（内置 AI 助手）。
+> - ✅ vbox 旧环境回归通过，并修复部署前容器网络对齐；GUI 部署增加必需密码强校验；新增本地备份保留命令；部署失败会回滚配置并重建容器恢复服务。
 
 ---
 

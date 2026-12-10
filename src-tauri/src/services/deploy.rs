@@ -68,6 +68,26 @@ impl PreflightReport {
     }
 }
 
+/// 缺少的必需密码（`MYSQL_PASSWORD` / `REDIS_PASSWORD`）。
+pub fn missing_required_secrets(
+    state: &AppState,
+    deployment_id: &str,
+) -> Result<Vec<String>, String> {
+    let connection = state
+        .db
+        .lock()
+        .map_err(|error| format!("数据库连接被占用: {error}"))?;
+    let mut missing = Vec::new();
+    for key in crate::env_vars::REQUIRED_SECRETS {
+        let value =
+            crate::env_vars::resolve(&connection, state.secrets.as_ref(), deployment_id, key)?;
+        if value.unwrap_or_default().trim().is_empty() {
+            missing.push((*key).to_string());
+        }
+    }
+    Ok(missing)
+}
+
 fn parse_df_available_mb(output: &str) -> Option<u64> {
     output.lines().skip(1).find_map(|line| {
         let columns: Vec<&str> = line.split_whitespace().collect();
@@ -90,14 +110,9 @@ pub fn preflight(state: &AppState, deployment_id: &str) -> Result<PreflightRepor
     let mut report = PreflightReport::default();
 
     {
-        let connection = state
-            .db
-            .lock()
-            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        let missing = missing_required_secrets(state, deployment_id)?;
         for key in crate::env_vars::REQUIRED_SECRETS {
-            let value =
-                crate::env_vars::resolve(&connection, state.secrets.as_ref(), deployment_id, key)?;
-            if value.unwrap_or_default().trim().is_empty() {
+            if missing.iter().any(|missing_key| missing_key == key) {
                 report.push(
                     "secrets",
                     "error",
@@ -247,6 +262,9 @@ pub fn run(
         (target, nginx_port, network)
     };
     crate::deploy::ensure_docker_network(&target, &network)?;
+    // `compose up -d` 不会迁移已存在容器的网络；先按 compose 期望对齐，
+    // 否则 nginx 可能留在旧网络，解析不到 php（vbox 实测）。
+    let aligned = crate::services::containers::ensure_services_for(&target)?;
 
     let steps = build_plan(restart_php, nginx_port);
     let deploy_run_id = format!(
@@ -270,7 +288,8 @@ pub fn run(
             .map_err(|error| format!("创建部署记录失败: {error}"))?;
     }
 
-    let mut transcript = String::new();
+    let mut transcript = String::from("对齐容器网络:\n");
+    transcript.push_str(&aligned);
     for (index, step) in steps.iter().enumerate() {
         transcript.push_str(&format!(
             "▶ [{}/{}] {}\n$ {} {}\n",
@@ -353,6 +372,67 @@ pub fn run(
     })
 }
 
+/// 部署失败且配置已回滚后，用回滚后的配置重建容器并做健康检查。
+pub fn recover(state: &AppState, deployment_id: &str) -> Result<String, String> {
+    let (target, nginx_port) = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        let target = runner::load_target(&connection, deployment_id)?;
+        let nginx_port: i64 = connection
+            .query_row(
+                "SELECT nginx_port FROM deployments WHERE id = ?1",
+                [deployment_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("部署不存在: {error}"))?;
+        (target, nginx_port)
+    };
+
+    let mut transcript = String::from("重建容器并恢复服务:\n");
+    let args = ["compose", "up", "-d", "--force-recreate"]
+        .map(str::to_string)
+        .to_vec();
+    let (success, output) = runner::capture_target_command(&target, "docker", &args)?;
+    transcript.push_str(&output);
+    if !success {
+        return Err(format!("重建容器失败: {}\n{transcript}", output.trim()));
+    }
+
+    let args = ["compose", "exec", "-T", "nginx", "nginx", "-s", "reload"]
+        .map(str::to_string)
+        .to_vec();
+    let (success, output) = runner::capture_target_command(&target, "docker", &args)?;
+    transcript.push_str(&output);
+    if !success {
+        return Err(format!("重载 Nginx 失败: {}\n{transcript}", output.trim()));
+    }
+
+    if nginx_port > 0 {
+        let args = vec![
+            "-fsS".to_string(),
+            "--max-time".to_string(),
+            "10".to_string(),
+            "--retry".to_string(),
+            "5".to_string(),
+            "--retry-delay".to_string(),
+            "2".to_string(),
+            "--retry-connrefused".to_string(),
+            format!("http://127.0.0.1:{nginx_port}/"),
+        ];
+        let (success, output) = runner::capture_target_command(&target, "curl", &args)?;
+        if !success {
+            return Err(format!(
+                "恢复后健康检查失败: {}\n{transcript}",
+                output.trim()
+            ));
+        }
+        transcript.push_str("健康检查通过\n");
+    }
+    Ok(transcript)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,6 +480,35 @@ mod tests {
         let output = "Filesystem     1024-blocks    Used Available Capacity Mounted on\n/dev/sda1          1024000  400000    624000      40% /\n";
         assert_eq!(parse_df_available_mb(output), Some(624000));
         assert_eq!(parse_df_available_mb("garbage"), None);
+    }
+
+    #[test]
+    fn detects_missing_required_secrets() {
+        let remote = temp_test_dir("secrets");
+        let state = test_state(&remote);
+        assert_eq!(
+            missing_required_secrets(&state, "deploy-1")
+                .expect("missing")
+                .len(),
+            2
+        );
+        {
+            let connection = state.db.lock().expect("db");
+            connection
+                .execute(
+                    "INSERT INTO env_vars (id, deployment_id, key, value, is_secret)
+                     VALUES ('e1', 'deploy-1', 'MYSQL_PASSWORD', 'pw', 0),
+                            ('e2', 'deploy-1', 'REDIS_PASSWORD', 'rp', 0)",
+                    [],
+                )
+                .expect("env vars");
+        }
+        assert!(
+            missing_required_secrets(&state, "deploy-1")
+                .expect("missing")
+                .is_empty()
+        );
+        std::fs::remove_dir_all(remote).expect("cleanup");
     }
 
     #[test]

@@ -542,6 +542,25 @@ fn reset_and_deploy(
     Ok(serde_json::json!({"git": output, "deploy": deploy}))
 }
 
+/// 失败后的统一处理：按策略回滚配置，再重建容器并做健康检查。
+fn recover_after_failure(
+    state: &AppState,
+    deployment_id: &str,
+    applied: Option<&services::config::AppliedConfig>,
+    error: &str,
+) -> String {
+    match rollback_config_on_failure(state, deployment_id, applied) {
+        Ok(Some(message)) => match services::deploy::recover(state, deployment_id) {
+            Ok(transcript) => format!("{error}\n配置已回滚: {message}\n{transcript}"),
+            Err(recovery) => {
+                format!("{error}\n配置已回滚: {message}\n容器恢复失败: {recovery}")
+            }
+        },
+        Ok(None) => error.to_string(),
+        Err(rollback_error) => format!("{error}\n配置回滚失败: {rollback_error}"),
+    }
+}
+
 fn execute(
     state: &AppState,
     data_dir: &Path,
@@ -749,20 +768,12 @@ fn execute(
                     Ok(outcome) => outcome,
                     Err(error) => {
                         progress("部署失败，检查是否需要回滚配置");
-                        match rollback_config_on_failure(
+                        return Err(recover_after_failure(
                             state,
                             &plan.deployment_id,
                             applied.as_ref(),
-                        ) {
-                            Ok(Some(message)) => {
-                                return Err(format!("{error}\n配置已回滚: {message}"));
-                            }
-                            Ok(None) => {}
-                            Err(rollback_error) => {
-                                return Err(format!("{error}\n配置回滚失败: {rollback_error}"));
-                            }
-                        }
-                        return Err(error);
+                            &error,
+                        ));
                     }
                 };
             transcript.push_str(&outcome.transcript);
@@ -780,20 +791,12 @@ fn execute(
                                 [&plan.deployment_id],
                             );
                         }
-                        match rollback_config_on_failure(
+                        return Err(recover_after_failure(
                             state,
                             &plan.deployment_id,
                             applied.as_ref(),
-                        ) {
-                            Ok(Some(message)) => {
-                                return Err(format!("{error}\n配置已回滚: {message}"));
-                            }
-                            Ok(None) => {}
-                            Err(rollback_error) => {
-                                return Err(format!("{error}\n配置回滚失败: {rollback_error}"));
-                            }
-                        }
-                        return Err(error);
+                            &error,
+                        ));
                     }
                 }
             }

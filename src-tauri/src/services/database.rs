@@ -144,6 +144,34 @@ pub fn list_backups(data_dir: &Path, deployment_id: &str) -> Result<Vec<BackupEn
     Ok(entries)
 }
 
+/// 只保留最近 `keep` 份本地备份（按文件名时间戳倒序），返回删除数量。
+pub fn prune_backups(data_dir: &Path, deployment_id: &str, keep: usize) -> Result<usize, String> {
+    let directory = backup_directory(data_dir, deployment_id)?;
+    let mut entries: Vec<PathBuf> = fs::read_dir(&directory)
+        .map_err(|error| format!("读取备份目录失败: {error}"))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .map(|name| {
+                        let name = name.to_string_lossy();
+                        name.ends_with(".sql") || name.ends_with(".sql.gz")
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    entries.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
+    let keep = keep.max(1);
+    let mut removed = 0;
+    for path in entries.into_iter().skip(keep) {
+        fs::remove_file(&path).map_err(|error| format!("删除 {} 失败: {error}", path.display()))?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 fn mysql_connection(
     state: &AppState,
     deployment_id: &str,
@@ -1361,6 +1389,32 @@ mod tests {
         assert!(read_backup_sql(&directory, "missing.sql").is_err());
 
         fs::remove_dir_all(directory).expect("cleanup");
+    }
+
+    #[test]
+    fn prunes_old_local_backups() {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let data_dir = std::env::temp_dir().join(format!("phadmin-prune-{millis}"));
+        let directory = backup_directory(&data_dir, "deploy-1").expect("backup dir");
+        for name in ["1.sql.gz", "2.sql.gz", "3.sql.gz", "note.txt"] {
+            fs::write(directory.join(name), b"x").expect("file");
+        }
+
+        assert_eq!(prune_backups(&data_dir, "deploy-1", 2).expect("prune"), 1);
+        let remaining: Vec<String> = fs::read_dir(&directory)
+            .expect("read")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(remaining.contains(&"2.sql.gz".to_string()));
+        assert!(remaining.contains(&"3.sql.gz".to_string()));
+        assert!(remaining.contains(&"note.txt".to_string()));
+        assert!(!remaining.contains(&"1.sql.gz".to_string()));
+
+        fs::remove_dir_all(data_dir).expect("cleanup");
     }
 
     #[test]

@@ -342,6 +342,19 @@ fn ensure_project_network(app: &AppHandle, deployment_id: &str) -> Result<(), St
     ensure_docker_network(&target, &network)
 }
 
+/// `compose up -d` 不会迁移已有容器的网络；部署前按 compose 期望对齐。
+fn align_project_network(app: &AppHandle, deployment_id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let target = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        runner::load_target(&connection, deployment_id)?
+    };
+    crate::services::containers::ensure_services_for(&target).map(|_| ())
+}
+
 #[tauri::command]
 pub fn start_deploy(
     app: AppHandle,
@@ -349,6 +362,13 @@ pub fn start_deploy(
     deployment_id: String,
     restart_php: bool,
 ) -> Result<DeployStart, String> {
+    let missing = crate::services::deploy::missing_required_secrets(state.inner(), &deployment_id)?;
+    if !missing.is_empty() {
+        return Err(format!(
+            "缺少必需密码 {}：请先在项目配置的环境变量里填写",
+            missing.join("、")
+        ));
+    }
     let nginx_port: i64 = {
         let connection = state
             .db
@@ -417,6 +437,16 @@ pub fn start_deploy(
     let steps_for_thread = steps.clone();
     thread::spawn(move || {
         if let Err(error) = ensure_project_network(&app_for_thread, &deployment_id_for_thread) {
+            finish_deploy(
+                &app_for_thread,
+                &deploy_id_for_thread,
+                &deployment_id_for_thread,
+                "failed",
+                Some(error),
+            );
+            return;
+        }
+        if let Err(error) = align_project_network(&app_for_thread, &deployment_id_for_thread) {
             finish_deploy(
                 &app_for_thread,
                 &deploy_id_for_thread,

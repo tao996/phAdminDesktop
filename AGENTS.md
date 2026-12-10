@@ -73,7 +73,7 @@ AGENTS.md            本文件
 
 `php admin` 的全部功能已原生接管，桌面端是唯一执行内核：
 
-- **部署**：`handleStartDeploy` → 同步全部 → `prepare_runtime_assets` → 渲染并上传 `.env` / nginx / compose / `src/config/config.php` / 容器配置 → `start_deploy`（确保项目网络存在 → compose up → nginx reload → 可选重启 php → 健康检查）→ 失败恢复部署前配置；AI 的 `deploy` 计划走同一服务层：预检 → 配置上传 → 部署步骤 → 后检 → 发布记录，失败按 `deployment_policies.policy_json` 回滚配置；
+- **部署**：`handleStartDeploy` → 同步全部 → `prepare_runtime_assets` → 渲染并上传 `.env` / nginx / compose / `src/config/config.php` / 容器配置 → `start_deploy`（确保项目网络存在 → compose up → nginx reload → 可选重启 php → 健康检查）→ 失败恢复部署前配置；AI 的 `deploy` 计划走同一服务层：预检 → 配置上传 → 网络对齐 → 部署步骤 → 后检 → 发布记录，失败按 `deployment_policies.policy_json` 回滚配置并重建容器恢复服务；
 - **容器**：`docker compose` 命令经 `run_command` 执行（ps / logs / restart / up -d）；`ensure_services` 对照 compose 声明的服务补齐未运行项（`up -d <服务>`，php 补齐后自动 reload nginx）；
 - **配置**：`services/config.rs` 生成、上传回读、失败回滚（GUI / CLI / 计划执行器共用）；`render.rs` 只保留预览与命令层，`config_apply.rs` 负责备份/恢复/清理与运行目录准备；`config` 计划类型（payload `{"backup":bool}`）由 `plan.rs` 执行；
 - **Nginx（宿主机）**：`publish_nginx_config` / `remove_nginx_config` / `reload_host_nginx` / `read_nginx_log` / `check_server`；
