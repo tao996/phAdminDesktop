@@ -310,6 +310,32 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "plan_create_sequence",
+            "description": "在一个事务里创建整串 AI 计划（任一失败全部回滚）；只写本地 SQLite，执行仍需审批。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string"},
+                    "items": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string"},
+                                "payload": {"type": "object"},
+                                "risk": {"type": "string", "enum": ["low", "medium", "high"]}
+                            },
+                            "required": ["kind"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["project", "items"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "plan_list",
             "description": "列出计划，可按状态过滤。",
             "inputSchema": {
@@ -554,6 +580,36 @@ fn run_tool(
             };
             pretty(&value)
         }
+        "plan_create_sequence" => {
+            let project = string_arg(arguments, "project")?;
+            let items = arguments
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "缺少 items 数组".to_string())?;
+            let mut drafts = Vec::new();
+            for item in items {
+                let kind = item
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "每个步骤需要 kind".to_string())?;
+                drafts.push(crate::plan::PlanDraft {
+                    kind: kind.to_string(),
+                    payload: item.get("payload").cloned().unwrap_or_else(|| json!({})),
+                    risk: item
+                        .get("risk")
+                        .and_then(Value::as_str)
+                        .unwrap_or("low")
+                        .to_string(),
+                });
+            }
+            let connection = state
+                .db
+                .lock()
+                .map_err(|error| format!("数据库连接被占用: {error}"))?;
+            let deployment_id = resolve_deployment(&connection, &project)?;
+            let plans = crate::plan::create_sequence(&connection, &deployment_id, "mcp", drafts)?;
+            pretty(&serde_json::to_value(plans).map_err(|error| format!("编码失败: {error}"))?)
+        }
         "plan_list" => {
             let status = arguments.get("status").and_then(Value::as_str);
             let limit = arguments.get("limit").and_then(Value::as_i64).unwrap_or(20);
@@ -778,6 +834,49 @@ mod tests {
         let text = result["content"][0]["text"].as_str().expect("text");
         assert!(text.contains("\"autoApproved\": true"));
         assert!(text.contains("\"approvalToken\""));
+    }
+
+    #[test]
+    fn creates_plan_sequences_atomically() {
+        let state = test_state();
+        let result = call(
+            &state,
+            "tools/call",
+            json!({
+                "name": "plan_create_sequence",
+                "arguments": {
+                    "project": "demo",
+                    "items": [{"kind": "db.backup"}, {"kind": "config", "risk": "medium"}]
+                }
+            }),
+        )
+        .expect("call");
+        assert_eq!(result["isError"], false);
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("db.backup"));
+        assert!(text.contains("config"));
+
+        let count = |state: &AppState| {
+            let connection = state.db.lock().expect("db");
+            crate::plan::list(&connection, None, 100)
+                .expect("list")
+                .len()
+        };
+        let before = count(&state);
+        let result = call(
+            &state,
+            "tools/call",
+            json!({
+                "name": "plan_create_sequence",
+                "arguments": {
+                    "project": "demo",
+                    "items": [{"kind": "db.backup"}, {"kind": ""}]
+                }
+            }),
+        )
+        .expect("call");
+        assert_eq!(result["isError"], true);
+        assert_eq!(count(&state), before, "失败的序列不能留下半套计划");
     }
 
     #[test]

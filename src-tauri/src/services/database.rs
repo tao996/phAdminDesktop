@@ -1104,7 +1104,11 @@ pub fn pull(
     Ok(manifest)
 }
 
-fn local_sql_path(data_dir: &Path, deployment_id: &str, file: &str) -> Result<PathBuf, String> {
+pub(crate) fn local_sql_path(
+    data_dir: &Path,
+    deployment_id: &str,
+    file: &str,
+) -> Result<PathBuf, String> {
     let normalized = file.trim().replace('\\', "/");
     if normalized.is_empty() || normalized.starts_with('/') || normalized.contains(':') {
         return Err("SQL 文件必须是项目数据目录下的相对路径".to_string());

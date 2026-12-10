@@ -950,6 +950,7 @@ export interface TunnelInfo {
   localPort: number;
   remote: string;
   host: string;
+  running: boolean;
 }
 
 export async function startSshTunnel(
@@ -984,6 +985,13 @@ export async function startPhpMyAdmin(
 
 export async function stopPhpMyAdmin(deploymentId: string): Promise<string> {
   return invoke<string>("stop_phpmyadmin", { deploymentId });
+}
+
+/// 应用重启后重新接管仍在运行的临时 phpMyAdmin；没有则返回 null。
+export async function loadPhpMyAdmin(
+  deploymentId: string,
+): Promise<PmaInfo | null> {
+  return invoke<PmaInfo | null>("load_phpmyadmin", { deploymentId });
 }
 
 /* ---------------- AI 计划与审批 ---------------- */

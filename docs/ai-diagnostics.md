@@ -42,6 +42,10 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd db plan yihe
 # 按待执行版本生成 db.migrate 计划（仍需桌面端审批）
 .\phadmin-cli.cmd db migrate-plan yihe --module tao
+# 批量创建计划：一个事务，任一失败全部回滚
+.\phadmin-cli.cmd plan create-sequence yihe --items '[{"kind":"sync","risk":"medium"},{"kind":"config","risk":"medium"},{"kind":"deploy","risk":"medium"}]'
+# 本地 MySQL 导出为 seed（REPLACE，幂等）或 patch（INSERT）
+.\phadmin-cli.cmd db local-dump yihe --tables tao_system_menu,tao_system_config --mode seed --output seed/menu.sql
 # 拉取生产数据到本地（只读，敏感列脱敏，默认每表 100 行）
 .\phadmin-cli.cmd db pull yihe --tables tao_system_user --limit 100
 # 用拉取出的 SQL 创建 push 计划（checksum + 表白名单；执行仍需审批）

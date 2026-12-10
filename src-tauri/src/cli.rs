@@ -23,8 +23,10 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli db local <项目>
   phadmin-cli db local-set <项目> --database 库名 [--host H] [--port P] [--user U] [--password P]
   phadmin-cli db import <项目> --file 相对路径 --tables a,b
+  phadmin-cli db local-dump <项目> --tables a,b --mode seed|patch --output 相对路径
   phadmin-cli db prune-backups <项目> --keep N
-  phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high]
+  phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high] [--auto-approve]
+  phadmin-cli plan create-sequence <项目> --items JSON
   phadmin-cli plan list [--status 状态] [--limit N]
   phadmin-cli plan show <plan_id>
   phadmin-cli apply <plan_id> --approval <token>
@@ -201,7 +203,7 @@ pub(crate) fn open_cli_write_state() -> Result<AppState, String> {
 }
 
 fn run_db(args: &[String]) -> Result<(), String> {
-    let usage = "用法: phadmin-cli db backups|backup|status|plan|migrate-plan|pull|push-plan|local|local-set|import|prune-backups <项目>";
+    let usage = "用法: phadmin-cli db backups|backup|status|plan|migrate-plan|pull|push-plan|local|local-set|import|local-dump|prune-backups <项目>";
     let action = args
         .first()
         .map(String::as_str)
@@ -624,6 +626,57 @@ fn run_db(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
+        "local-dump" => {
+            let mut tables: Vec<String> = Vec::new();
+            let mut mode = "patch".to_string();
+            let mut output: Option<String> = None;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--tables" => {
+                        index += 1;
+                        tables = args
+                            .get(index)
+                            .ok_or("--tables 需要逗号分隔的表名")?
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                    "--mode" => {
+                        index += 1;
+                        let value = args.get(index).ok_or("--mode 需要 seed/patch")?.clone();
+                        if value != "seed" && value != "patch" {
+                            return Err(format!("--mode 只能是 seed/patch: {value}"));
+                        }
+                        mode = value;
+                    }
+                    "--output" => {
+                        index += 1;
+                        output = Some(args.get(index).ok_or("--output 需要相对路径")?.clone());
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let output = output.ok_or_else(|| usage.to_string())?;
+            let state = open_cli_state()?;
+            let result = services::local_database::dump(
+                &state,
+                &data_dir,
+                &deployment_id,
+                &tables,
+                &mode,
+                &output,
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
         "prune-backups" => {
             let mut keep: Option<usize> = None;
             let mut index = 2;
@@ -659,6 +712,7 @@ fn parse_json_arg(raw: &str, name: &str) -> Result<serde_json::Value, String> {
 fn run_plan(args: &[String]) -> Result<(), String> {
     let usage = "用法:
   phadmin-cli plan create <项目> <类型> [--payload JSON] [--risk low|medium|high] [--auto-approve]
+  phadmin-cli plan create-sequence <项目> --items JSON
   phadmin-cli plan list [--status 状态] [--limit N]
   phadmin-cli plan show <plan_id>";
     let action = args
@@ -735,6 +789,57 @@ fn run_plan(args: &[String]) -> Result<(), String> {
                         .map_err(|error| format!("输出失败: {error}"))?
                 );
             }
+            Ok(())
+        }
+        "create-sequence" => {
+            let target = args.get(1).ok_or_else(|| usage.to_string())?;
+            let mut items: Option<Vec<plan::PlanDraft>> = None;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--items" => {
+                        index += 1;
+                        let raw = args.get(index).ok_or("--items 需要 JSON 数组")?;
+                        let value = parse_json_arg(raw, "--items")?;
+                        let array = value.as_array().ok_or("--items 必须是 JSON 数组")?;
+                        let mut drafts = Vec::new();
+                        for item in array {
+                            let kind = item
+                                .get("kind")
+                                .and_then(serde_json::Value::as_str)
+                                .ok_or("每个步骤需要 kind")?;
+                            drafts.push(plan::PlanDraft {
+                                kind: kind.to_string(),
+                                payload: item
+                                    .get("payload")
+                                    .cloned()
+                                    .unwrap_or_else(|| serde_json::json!({})),
+                                risk: item
+                                    .get("risk")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("low")
+                                    .to_string(),
+                            });
+                        }
+                        items = Some(drafts);
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let items = items.ok_or_else(|| usage.to_string())?;
+            let state = open_cli_write_state()?;
+            let connection = state
+                .db
+                .lock()
+                .map_err(|error| format!("数据库连接被占用: {error}"))?;
+            let deployment_id = resolve_project(&connection, target)?;
+            let plans = plan::create_sequence(&connection, &deployment_id, "cli", items)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&plans)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
             Ok(())
         }
         "list" => {

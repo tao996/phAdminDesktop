@@ -22,6 +22,38 @@ pub struct TunnelInfo {
     pub local_port: u16,
     pub remote: String,
     pub host: String,
+    /// 进程是否仍在运行；重启应用后从设置里恢复的条目为 false。
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedTunnel {
+    local_port: u16,
+    remote: String,
+    host: String,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedPma {
+    host_port: u16,
+    container: String,
+    network: String,
+}
+
+fn tunnel_key(deployment_id: &str) -> String {
+    format!("tunnel:{deployment_id}")
+}
+
+fn pma_key(deployment_id: &str) -> String {
+    format!("phpmyadmin:{deployment_id}")
+}
+
+fn delete_setting(state: &State<'_, AppState>, key: &str) {
+    if let Ok(connection) = state.db.lock() {
+        let _ = connection.execute("DELETE FROM settings WHERE key = ?1", [key]);
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -235,6 +267,7 @@ pub fn start_ssh_tunnel(
         ));
     }
 
+    let remote_text = format!("{remote}:3306");
     state
         .tunnels
         .lock()
@@ -244,15 +277,28 @@ pub fn start_ssh_tunnel(
             Tunnel {
                 child,
                 local_port,
-                remote: format!("{remote}:3306"),
+                remote: remote_text.clone(),
             },
         );
+
+    // 持久化只是让重启后的界面知道上次开过什么；失败不影响隧道本身。
+    if let Ok(connection) = state.db.lock() {
+        let saved = SavedTunnel {
+            local_port,
+            remote: remote_text.clone(),
+            host: context.target.host.clone(),
+        };
+        if let Ok(raw) = serde_json::to_string(&saved) {
+            let _ = crate::db::set_setting(&connection, &tunnel_key(&deployment_id), &raw);
+        }
+    }
 
     Ok(TunnelInfo {
         deployment_id,
         local_port,
-        remote: format!("{remote}:3306"),
+        remote: remote_text,
         host: context.target.host,
+        running: true,
     })
 }
 
@@ -266,6 +312,7 @@ pub fn stop_ssh_tunnel(
         .lock()
         .map_err(|error| format!("隧道锁被占用: {error}"))?
         .remove(&deployment_id);
+    delete_setting(&state, &tunnel_key(&deployment_id));
     match tunnel {
         Some(mut tunnel) => {
             let _ = tunnel.child.kill();
@@ -278,20 +325,60 @@ pub fn stop_ssh_tunnel(
 
 #[tauri::command]
 pub fn list_ssh_tunnels(state: State<'_, AppState>) -> Result<Vec<TunnelInfo>, String> {
-    let mut tunnels = state
-        .tunnels
-        .lock()
-        .map_err(|error| format!("隧道锁被占用: {error}"))?;
-    tunnels.retain(|_, tunnel| matches!(tunnel.child.try_wait(), Ok(None)));
-    Ok(tunnels
-        .iter()
-        .map(|(deployment_id, tunnel)| TunnelInfo {
-            deployment_id: deployment_id.clone(),
-            local_port: tunnel.local_port,
-            remote: tunnel.remote.clone(),
-            host: String::new(),
-        })
-        .collect())
+    let mut result = {
+        let mut tunnels = state
+            .tunnels
+            .lock()
+            .map_err(|error| format!("隧道锁被占用: {error}"))?;
+        tunnels.retain(|_, tunnel| matches!(tunnel.child.try_wait(), Ok(None)));
+        tunnels
+            .iter()
+            .map(|(deployment_id, tunnel)| TunnelInfo {
+                deployment_id: deployment_id.clone(),
+                local_port: tunnel.local_port,
+                remote: tunnel.remote.clone(),
+                host: String::new(),
+                running: true,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // 进程随应用退出；把上次的隧道定义也列出来，方便重新开启。
+    {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        let mut statement = connection
+            .prepare("SELECT key, value FROM settings WHERE key LIKE 'tunnel:%'")
+            .map_err(|error| format!("读取隧道状态失败: {error}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| format!("读取隧道状态失败: {error}"))?;
+        for row in rows.flatten() {
+            let (key, raw) = row;
+            let deployment_id = key.trim_start_matches("tunnel:").to_string();
+            if result
+                .iter()
+                .any(|tunnel| tunnel.deployment_id == deployment_id)
+            {
+                continue;
+            }
+            let Ok(saved) = serde_json::from_str::<SavedTunnel>(&raw) else {
+                continue;
+            };
+            result.push(TunnelInfo {
+                deployment_id,
+                local_port: saved.local_port,
+                remote: saved.remote,
+                host: saved.host,
+                running: false,
+            });
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -403,6 +490,18 @@ pub fn start_phpmyadmin(
         return Err(format!("phpMyAdmin 容器未运行: {}", state_output.trim()));
     }
 
+    // 容器是 detached 的：记录状态，应用重启后还能重新接管。
+    if let Ok(connection) = state.db.lock() {
+        let saved = SavedPma {
+            host_port,
+            container: container.clone(),
+            network: network.clone(),
+        };
+        if let Ok(raw) = serde_json::to_string(&saved) {
+            let _ = crate::db::set_setting(&connection, &pma_key(&deployment_id), &raw);
+        }
+    }
+
     Ok(PmaInfo {
         url: format!("http://{}:{}", context.target.host, host_port),
         container,
@@ -437,7 +536,78 @@ pub fn stop_phpmyadmin(
     if !success && !output.contains("No such container") {
         return Err(format!("删除 phpMyAdmin 失败: {}", output.trim()));
     }
+    delete_setting(&state, &pma_key(&deployment_id));
     Ok(format!("已清理 {container}"))
+}
+
+/// 应用重启后重新接管仍在运行的临时 phpMyAdmin；容器已不在时清掉记录。
+#[tauri::command]
+pub fn load_phpmyadmin(
+    state: State<'_, AppState>,
+    deployment_id: String,
+) -> Result<Option<PmaInfo>, String> {
+    let saved: Option<SavedPma> = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        crate::db::get_setting(&connection, &pma_key(&deployment_id))?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+    };
+    let Some(saved) = saved else {
+        return Ok(None);
+    };
+    let context = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        deploy_context::load(&connection, &deployment_id)?
+    };
+    let (success, output) = runner::capture_target_command(
+        &context.target,
+        "docker",
+        &[
+            "inspect".to_string(),
+            "-f".to_string(),
+            "{{.State.Running}}".to_string(),
+            saved.container.clone(),
+        ],
+    )?;
+    if !success || output.trim() != "true" {
+        delete_setting(&state, &pma_key(&deployment_id));
+        return Ok(None);
+    }
+
+    let (username, password) = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        (
+            crate::env_vars::resolve(
+                &connection,
+                state.secrets.as_ref(),
+                &deployment_id,
+                "MYSQL_USER",
+            )?
+            .unwrap_or_else(|| "admin".to_string()),
+            crate::env_vars::resolve(
+                &connection,
+                state.secrets.as_ref(),
+                &deployment_id,
+                "MYSQL_PASSWORD",
+            )?
+            .unwrap_or_default(),
+        )
+    };
+    Ok(Some(PmaInfo {
+        url: format!("http://{}:{}", context.target.host, saved.host_port),
+        container: saved.container,
+        network: saved.network,
+        username,
+        password,
+    }))
 }
 
 #[cfg(test)]

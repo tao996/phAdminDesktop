@@ -20,10 +20,10 @@
 > - ✅ 配置生成/上传纳入计划：`services/config.rs` 共享给 GUI、CLI 与计划执行器；`config` 计划上传失败自动回滚本次已覆盖文件；`phadmin-cli config generate|status` 只读本地/线上对照。
 > - ✅ GUI 同步命令收口：bundle/ftp 命令复用 `services::sync`，git 流式执行只保留执行方式，路径与参数由服务层统一计算。
 > - ✅ M2 部分完成：`deploy` 计划包含预检（密钥/域名/目录/磁盘）、配置生成上传、部署步骤、后检（服务运行）与发布记录；部署/后检失败按策略回滚配置（`deployment_policies.policy_json`，`phadmin-cli policy show|set`）；发布记录写入配置指纹与镜像标签，`release diff` 可对比任意两条记录；概览页展示当前版本。
-> - ✅ M3 部分完成：计划支持 `db.backup` / `db.migrate` / `db.restore`（恢复前快照）/ `db.seed` / `db.push`；`db status`（迁移版本/待执行）、`db plan`（文件清单/高风险写法）、`db pull`（只读导出 + 脱敏）、`db push-plan`（checksum + 表白名单）、`db import`（导入本机 MySQL）已接入 CLI；GUI 数据库面板可查看迁移状态。
-> - ✅ M4 开始：`phadmin-cli mcp` stdio MCP server（10 个工具 + 2 个资源，只读/计划/执行注解），客户端接入文档见 `docs/mcp.md`；GUI「AI 操作中心」支持待审批 / 执行中 / 历史 / 审计 / 策略与回滚计划，计划结果写回 `plans.result`（schema 4）；测试环境可通过策略 `autoApproveAi` 让 AI 取得一次性 token，执行前仍需向用户确认；MCP 支持 `progressToken` 进度通知。
+> - ✅ M3 部分完成：计划支持 `db.backup` / `db.migrate` / `db.restore`（恢复前快照）/ `db.seed` / `db.push`；`db status`（迁移版本/待执行）、`db plan`（文件清单/高风险写法）、`db pull`（只读导出 + 脱敏）、`db push-plan`（checksum + 表白名单）、`db import`（导入本机 MySQL）、`db local-dump`（本地 MySQL → seed/patch SQL）已接入 CLI；GUI 数据库面板可查看迁移状态。
+> - ✅ M4 开始：`phadmin-cli mcp` stdio MCP server（10 个工具 + 2 个资源，只读/计划/执行注解），客户端接入文档见 `docs/mcp.md`；GUI「AI 操作中心」支持待审批 / 执行中 / 历史 / 审计 / 策略与回滚计划，计划结果写回 `plans.result`（schema 4）；测试环境可通过策略 `autoApproveAi` 让 AI 取得一次性 token，执行前仍需向用户确认；MCP 支持 `progressToken` 进度通知与 `plan_create_sequence` 原子批量建计划。
 > - ✅ M5 开始：策略执行约束（`allowAiApply` / `frozen` / `maintenanceWindow`）在计划执行前生效，被拒绝不消耗 token；MCP 每会话 `apply_plan` 次数上限（默认 10）；审计事件可导出（CLI + GUI）；计划结束时可通过 webhook 通知；`release.promote` 支持同项目的 staging → prod 晋级；桌面端轮询计划状态并弹系统通知。
-> - ✅ vbox 旧环境回归通过，并修复部署前容器网络对齐；GUI 部署增加必需密码强校验；新增本地备份保留命令；部署失败会回滚配置并重建容器恢复服务。
+> - ✅ vbox 旧环境回归通过，并修复部署前容器网络对齐；GUI 部署增加必需密码强校验；新增本地备份保留命令；部署失败会回滚配置并重建容器恢复服务；临时 phpMyAdmin / SSH 隧道状态在重启后可恢复显示。
 
 ---
 

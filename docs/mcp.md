@@ -67,6 +67,7 @@ args = ['mcp']
 | `config_status` | 只读 | 本地生成配置 vs 线上文件 |
 | `release_list` | 只读 | 发布记录 |
 | `plan_create` | 计划 | 创建 AI 计划（只写本地 SQLite）；策略开启 `autoApproveAi` 时同时返回一次性 token |
+| `plan_create_sequence` | 计划 | 在一个事务里创建整串计划，任一失败全部回滚 |
 | `plan_list` | 只读 | 计划列表 |
 | `plan_show` | 只读 | 单个计划 |
 | `apply_plan` | 执行 | 执行已批准计划，必须带一次性审批 token |

@@ -178,6 +178,7 @@ pub fn run() {
             project_ops::list_ssh_tunnels,
             project_ops::start_phpmyadmin,
             project_ops::stop_phpmyadmin,
+            project_ops::load_phpmyadmin,
             commands::list_runs,
             commands::list_deploy_runs,
             commands::read_run_log,

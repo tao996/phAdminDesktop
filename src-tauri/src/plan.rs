@@ -987,6 +987,47 @@ pub fn auto_approve(
     Ok(Some(token))
 }
 
+#[derive(Debug, Clone)]
+pub struct PlanDraft {
+    pub kind: String,
+    pub payload: Value,
+    pub risk: String,
+}
+
+/// 在一个事务里创建整串计划：任一失败（含审计写入）全部回滚。
+pub fn create_sequence(
+    connection: &Connection,
+    deployment_id: &str,
+    created_by: &str,
+    items: Vec<PlanDraft>,
+) -> Result<Vec<Plan>, String> {
+    if items.is_empty() {
+        return Err("计划序列不能为空".to_string());
+    }
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| format!("开启事务失败: {error}"))?;
+    let mut plans = Vec::new();
+    for item in items {
+        let plan = create(
+            &transaction,
+            PlanInput {
+                deployment_id,
+                kind: &item.kind,
+                payload: item.payload,
+                risk: &item.risk,
+                created_by,
+                ttl_seconds: PLAN_TTL_SECONDS,
+            },
+        )?;
+        plans.push(plan);
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("提交计划序列失败: {error}"))?;
+    Ok(plans)
+}
+
 /// 为部署创建「回滚到上一版本」的计划；仍走正常审批。
 pub fn create_rollback(state: &AppState, deployment_id: &str) -> Result<Plan, String> {
     let connection = state
@@ -1480,6 +1521,45 @@ mod tests {
         assert!(create_promotion(&state, "deploy-2", &release.id, "deploy-1", "cli").is_err());
 
         drop(state);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn plan_sequence_is_atomic() {
+        let (path, connection) = temp_db();
+        let draft = |kind: &str| PlanDraft {
+            kind: kind.to_string(),
+            payload: serde_json::json!({}),
+            risk: "low".to_string(),
+        };
+        let plans = create_sequence(
+            &connection,
+            "deploy-1",
+            "cli",
+            vec![draft("db.backup"), draft("config")],
+        )
+        .expect("sequence");
+        assert_eq!(plans.len(), 2);
+        assert_eq!(
+            list(&connection, Some("pending"), 10).expect("list").len(),
+            2
+        );
+
+        let error = create_sequence(
+            &connection,
+            "deploy-1",
+            "cli",
+            vec![draft("db.backup"), draft("")],
+        )
+        .expect_err("invalid item");
+        assert!(error.contains("计划类型"), "{error}");
+        assert_eq!(
+            list(&connection, Some("pending"), 10).expect("list").len(),
+            2,
+            "失败的序列不能留下半套计划"
+        );
+
+        drop(connection);
         let _ = std::fs::remove_file(path);
     }
 

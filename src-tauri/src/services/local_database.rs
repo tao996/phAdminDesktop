@@ -2,6 +2,7 @@
 //!
 //! 连接信息存 `settings`（不含密码），密码存 OS 凭据管理器。
 
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -42,6 +43,17 @@ pub struct ImportResult {
     pub bytes: usize,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDump {
+    pub file: String,
+    pub path: String,
+    pub tables: Vec<String>,
+    pub mode: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
 fn setting_key(deployment_id: &str) -> String {
     format!("{SETTING_PREFIX}{deployment_id}")
 }
@@ -73,6 +85,18 @@ fn validate_identifier(value: &str) -> Result<(), String> {
         return Err(format!(
             "数据库名不合法（字母/数字/下划线/短横线）: {value}"
         ));
+    }
+    Ok(())
+}
+
+fn validate_table_name(value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '$' | '-')
+        })
+    {
+        return Err(format!("表名不合法: {value}"));
     }
     Ok(())
 }
@@ -225,6 +249,94 @@ pub fn import(
         database: config.database,
         statements,
         bytes: sql.len(),
+    })
+}
+
+/// 把本机 MySQL 的指定表导出成 SQL：seed 模式用 REPLACE（幂等），patch 模式用 INSERT。
+pub fn dump(
+    state: &AppState,
+    data_dir: &Path,
+    deployment_id: &str,
+    tables: &[String],
+    mode: &str,
+    output: &str,
+) -> Result<LocalDump, String> {
+    if mode != "seed" && mode != "patch" {
+        return Err("mode 只能是 seed 或 patch".to_string());
+    }
+    for table in tables {
+        validate_table_name(table)?;
+    }
+    let (config, password) = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        let config = load(&connection, deployment_id)?
+            .ok_or_else(|| "未配置本地数据库：先执行 db local-set".to_string())?;
+        validate(&config)?;
+        let password = state
+            .secrets
+            .get(&password_account(deployment_id))?
+            .unwrap_or_default();
+        (config, password)
+    };
+
+    let path = crate::services::database::local_sql_path(data_dir, deployment_id, output)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("创建目录失败: {error}"))?;
+    }
+    let file =
+        File::create(&path).map_err(|error| format!("创建 {} 失败: {error}", path.display()))?;
+
+    let mut command = Command::new("mysqldump");
+    command
+        .arg("--protocol=TCP")
+        .arg("-h")
+        .arg(config.host.trim())
+        .arg("-P")
+        .arg(config.port.to_string())
+        .arg("-u")
+        .arg(config.user.trim())
+        .args([
+            "--no-create-info",
+            "--complete-insert",
+            "--skip-extended-insert",
+            "--single-transaction",
+            "--skip-lock-tables",
+            "--no-tablespaces",
+        ]);
+    if mode == "seed" {
+        command.arg("--replace");
+    }
+    command.arg(&config.database);
+    for table in tables {
+        command.arg(table);
+    }
+    if !password.is_empty() {
+        // 不把密码放进 argv。
+        command.env("MYSQL_PWD", &password);
+    }
+    let result = command
+        .stdout(Stdio::from(file))
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("启动 mysqldump 失败（需要本机 mysql 客户端）: {error}"))?;
+    if !result.status.success() {
+        let _ = fs::remove_file(&path);
+        return Err(format!(
+            "mysqldump 失败: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    let bytes = fs::read(&path).map_err(|error| format!("读取导出文件失败: {error}"))?;
+    Ok(LocalDump {
+        file: output.to_string(),
+        path: path.to_string_lossy().to_string(),
+        tables: tables.to_vec(),
+        mode: mode.to_string(),
+        bytes: bytes.len() as u64,
+        sha256: crate::services::database::sha256_hex(&bytes),
     })
 }
 
@@ -400,6 +512,91 @@ mod tests {
                 &format!("DROP DATABASE `{database}`"),
             ])
             .output();
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    fn run_mysql(sql: &str) {
+        let output = Command::new("mysql")
+            .args([
+                "--protocol=TCP",
+                "-h",
+                "127.0.0.1",
+                "-P",
+                "3306",
+                "-uroot",
+                "-e",
+                sql,
+            ])
+            .output()
+            .expect("mysql");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// 真机导出：需要本机 MySQL（Laragon 等）。
+    /// `cargo test dumps_local_tables -- --ignored`
+    #[test]
+    #[ignore = "needs a local MySQL server"]
+    fn dumps_local_tables_as_seed_and_patch_sql() {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let database = format!("phadmin_dump_test_{millis}");
+        let data_dir = std::env::temp_dir().join(format!("phadmin-local-dump-{millis}"));
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let state = test_state();
+        {
+            let connection = state.db.lock().expect("db");
+            let store = MemoryStore::default();
+            save(&connection, &store, "deploy-1", &config(&database), None).expect("save");
+        }
+        run_mysql(&format!(
+            "DROP DATABASE IF EXISTS `{database}`; CREATE DATABASE `{database}`; CREATE TABLE `{database}`.`t` (id INT PRIMARY KEY, note VARCHAR(50)); INSERT INTO `{database}`.`t` VALUES (1, 'a'), (2, 'b');"
+        ));
+
+        let seed = dump(
+            &state,
+            &data_dir,
+            "deploy-1",
+            &["t".to_string()],
+            "seed",
+            "seed/t.sql",
+        )
+        .expect("seed dump");
+        let content = std::fs::read_to_string(&seed.path).expect("seed file");
+        assert!(content.contains("REPLACE INTO"), "{content}");
+
+        let patch = dump(
+            &state,
+            &data_dir,
+            "deploy-1",
+            &["t".to_string()],
+            "patch",
+            "push/t.sql",
+        )
+        .expect("patch dump");
+        let content = std::fs::read_to_string(&patch.path).expect("patch file");
+        assert!(content.contains("INSERT INTO"), "{content}");
+        assert!(!content.contains("REPLACE INTO"), "{content}");
+
+        assert!(
+            dump(
+                &state,
+                &data_dir,
+                "deploy-1",
+                &["../x".to_string()],
+                "patch",
+                "x.sql"
+            )
+            .is_err()
+        );
+        assert!(dump(&state, &data_dir, "deploy-1", &[], "bad", "x.sql").is_err());
+
+        run_mysql(&format!("DROP DATABASE `{database}`"));
         let _ = std::fs::remove_dir_all(data_dir);
     }
 }

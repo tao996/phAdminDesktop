@@ -7,6 +7,8 @@ import {
   getContainers,
   latestRelease,
   listRuns,
+  listSshTunnels,
+  loadPhpMyAdmin,
   loadDeploymentConfig,
   migrationStatus,
   previewDeployPlan,
@@ -1546,6 +1548,31 @@ export function DatabasePanel({
     void onListNativeBackups()
       .then(setNativeBackups)
       .catch(() => setNativeBackups([]));
+  }, [project.id]);
+
+  // 重启应用后接管仍在运行的临时访问容器 / 显示上次的隧道。
+  useEffect(() => {
+    if (!canUseTauri()) return;
+    let cancelled = false;
+    void loadPhpMyAdmin(project.id)
+      .then((info) => {
+        if (!cancelled) setPmaDeployed(info !== null);
+      })
+      .catch(() => {
+        if (!cancelled) setPmaDeployed(false);
+      });
+    void listSshTunnels()
+      .then((tunnels) => {
+        if (cancelled) return;
+        const tunnel = tunnels.find((item) => item.deploymentId === project.id);
+        setTunnelOpen(tunnel?.running ?? false);
+      })
+      .catch(() => {
+        if (!cancelled) setTunnelOpen(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [project.id]);
 
   const refreshNativeBackups = async () => {
