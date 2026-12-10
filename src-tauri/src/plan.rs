@@ -992,24 +992,32 @@ where
 
     let outcome = execute(&plan);
 
-    {
+    let (status, detail) = {
         let connection = state
             .db
             .lock()
             .map_err(|error| format!("数据库连接被占用: {error}"))?;
         let _ = crate::lock::release(&connection, &plan.deployment_id, &lock_owner);
         match &outcome {
-            Ok(result) => finish(&connection, plan_id, "succeeded", result)?,
+            Ok(result) => {
+                finish(&connection, plan_id, "succeeded", result)?;
+                ("succeeded", result.clone())
+            }
             Err(error) => {
                 let _ = finish(&connection, plan_id, "failed", error);
+                ("failed", error.clone())
             }
         }
-    }
+    };
 
+    crate::services::notify::plan_finished(state, &plan, status, &detail);
+    if status == "failed" {
+        return Err(detail);
+    }
     Ok(ApplyResult {
         plan_id: plan.id,
         kind: plan.kind,
-        result: outcome?,
+        result: detail,
     })
 }
 

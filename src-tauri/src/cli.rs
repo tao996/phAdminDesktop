@@ -31,6 +31,10 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli config status <项目>
   phadmin-cli policy show <项目>
   phadmin-cli policy set <项目> [--rollback-config true|false] [--auto-approve-ai true|false] [--allow-ai-apply true|false] [--frozen true|false] [--maintenance-window HH:MM-HH:MM]
+  phadmin-cli notify show
+  phadmin-cli notify set --webhook <url>
+  phadmin-cli notify clear
+  phadmin-cli notify test
   phadmin-cli release list <项目> [--limit N]
   phadmin-cli release show <release_id>
   phadmin-cli release diff <release_id> [--against <release_id>]
@@ -50,6 +54,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   - config 计划的 payload 可写 {"backup":false} 关闭上传前备份
   - policy set 只改本地 SQLite；部署失败默认回滚本次配置
   - autoApproveAi 仅供测试/虚拟机：开启后 plan create --auto-approve 可拿到一次性 token
+  - notify 的 webhook URL 存系统凭据管理器；计划结束时会 POST 事件
   - db status / db plan 只读：迁移版本、待执行文件与高风险写法提示
   - db pull 只读导出到本地并按列名脱敏；db push-plan 只创建计划，执行需要审批
   - db import 把 pull 的 SQL 导入本机 MySQL（只写本地，不需要审批）
@@ -900,6 +905,53 @@ fn run_policy(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_notify(args: &[String]) -> Result<(), String> {
+    let usage = "用法: phadmin-cli notify show|set --webhook <url>|clear|test";
+    let action = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    let state = open_cli_state()?;
+    match action {
+        "show" => {
+            let configured = services::notify::webhook(&state)?.is_some();
+            println!("webhook: {}", if configured { "已配置" } else { "未配置" });
+        }
+        "set" => {
+            let mut url: Option<String> = std::env::var("PHADMIN_WEBHOOK_URL").ok();
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--webhook" => {
+                        index += 1;
+                        url = Some(args.get(index).ok_or("--webhook 需要 URL")?.clone());
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let url = url.ok_or_else(|| usage.to_string())?;
+            services::notify::set_webhook(&state, Some(&url))?;
+            println!("webhook: 已保存");
+        }
+        "clear" => {
+            services::notify::set_webhook(&state, None)?;
+            println!("webhook: 已清除");
+        }
+        "test" => {
+            let url =
+                services::notify::webhook(&state)?.ok_or_else(|| "未配置 webhook".to_string())?;
+            services::notify::send(
+                &url,
+                &serde_json::json!({"event": "test", "source": "phadmin-cli"}),
+            )?;
+            println!("webhook: 测试消息已发送");
+        }
+        other => return Err(format!("未知 notify 操作: {other}\n{usage}")),
+    }
+    Ok(())
+}
+
 fn run_apply(args: &[String]) -> Result<(), String> {
     let usage = "用法: phadmin-cli apply <plan_id> --approval <token>";
     let plan_id = args.first().ok_or_else(|| usage.to_string())?;
@@ -1342,6 +1394,7 @@ pub fn run() -> Result<(), String> {
         "apply" => run_apply(rest)?,
         "config" => run_config(rest)?,
         "policy" => run_policy(rest)?,
+        "notify" => run_notify(rest)?,
         "release" => run_release(rest)?,
         "audit" => run_audit(rest)?,
         "diagnose" | "error" => run_diagnose(rest)?,

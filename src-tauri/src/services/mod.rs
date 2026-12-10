@@ -7,5 +7,6 @@ pub mod containers;
 pub mod database;
 pub mod deploy;
 pub mod local_database;
+pub mod notify;
 pub mod policy;
 pub mod sync;

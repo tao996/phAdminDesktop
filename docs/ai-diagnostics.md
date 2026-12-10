@@ -99,6 +99,12 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd audit list --limit 20
 .\phadmin-cli.cmd audit export --deployment yihe --format markdown --output audit.md
 
+# Webhook 通知（URL 存系统凭据管理器；计划结束时 POST）
+.\phadmin-cli.cmd notify show
+.\phadmin-cli.cmd notify set --webhook https://example.com/hook
+.\phadmin-cli.cmd notify test
+.\phadmin-cli.cmd notify clear
+
 # 给 AI 用的结构化输出
 .\phadmin-cli.cmd error yihe --format json
 
