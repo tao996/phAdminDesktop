@@ -29,6 +29,7 @@ regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flate2 = "1"
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
 
 # 凭据按平台分别启用：Windows Credential Manager / macOS Keychain / Linux Secret Service。
 [target.'cfg(target_os = "windows")'.dependencies]

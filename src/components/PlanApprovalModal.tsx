@@ -232,6 +232,32 @@ function planSteps(plan: PlanRecord): string[] {
       "5. 任一步失败：恢复本次已覆盖的文件并中止",
     ];
   }
+  if (plan.kind === "release.promote") {
+    let releaseId = "";
+    let source = "";
+    let commit = "";
+    try {
+      const payload = JSON.parse(plan.payloadJson) as {
+        releaseId?: unknown;
+        sourceDeploymentId?: unknown;
+        commit?: unknown;
+      };
+      if (typeof payload.releaseId === "string") releaseId = payload.releaseId;
+      if (typeof payload.sourceDeploymentId === "string") {
+        source = payload.sourceDeploymentId;
+      }
+      if (typeof payload.commit === "string") commit = payload.commit;
+    } catch {
+      // 显示占位符
+    }
+    return [
+      `1. 校验发布 ${releaseId || "<releaseId>"} 属于来源部署 ${source || "<source>"}`,
+      "2. 确认来源与目标部署属于同一项目",
+      `3. 目标主仓库 git reset --hard ${commit ? commit.slice(0, 7) : "<commit>"}`,
+      "4. 重新部署目标环境（容器、nginx、php、健康检查）",
+      "5. 在目标部署记录一条 promoted 发布",
+    ];
+  }
   if (plan.kind === "release.rollback") {
     let releaseId = "";
     try {

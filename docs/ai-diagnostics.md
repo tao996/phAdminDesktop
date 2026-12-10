@@ -94,6 +94,8 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd release diff <release_id>
 .\phadmin-cli.cmd release diff <release_id> --against <older_release_id>
 .\phadmin-cli.cmd plan create yihe release.rollback --risk high --payload '{"releaseId":"latest"}'
+# 晋级：把来源部署的发布部署到目标部署（计划归属目标，仍需审批）
+.\phadmin-cli.cmd release promote-plan yihe latest --to yihe-staging
 
 # 审计事件 / 导出
 .\phadmin-cli.cmd audit list --limit 20

@@ -38,6 +38,7 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli release list <项目> [--limit N]
   phadmin-cli release show <release_id>
   phadmin-cli release diff <release_id> [--against <release_id>]
+  phadmin-cli release promote-plan <来源项目> <release_id|latest> --to <目标项目>
   phadmin-cli audit list [--deployment 项目] [--plan plan_id] [--limit N]
   phadmin-cli audit export [--format json|markdown] [--output 文件]
   phadmin-cli diagnose <项目或部署ID> [--format markdown|json] [--output 文件]
@@ -982,7 +983,8 @@ fn run_release(args: &[String]) -> Result<(), String> {
     let usage = "用法:
   phadmin-cli release list <项目> [--limit N]
   phadmin-cli release show <release_id>
-  phadmin-cli release diff <release_id> [--against <release_id>]";
+  phadmin-cli release diff <release_id> [--against <release_id>]
+  phadmin-cli release promote-plan <来源项目> <release_id|latest> --to <目标项目>";
     let action = args
         .first()
         .map(String::as_str)
@@ -1054,6 +1056,32 @@ fn run_release(args: &[String]) -> Result<(), String> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&diff)
+                    .map_err(|error| format!("输出失败: {error}"))?
+            );
+            Ok(())
+        }
+        "promote-plan" => {
+            let source = args.get(1).ok_or_else(|| usage.to_string())?;
+            let release_id = args.get(2).ok_or_else(|| usage.to_string())?;
+            let mut target: Option<String> = None;
+            let mut index = 3;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--to" => {
+                        index += 1;
+                        target = Some(args.get(index).ok_or("--to 需要目标项目")?.clone());
+                    }
+                    other => return Err(format!("未知参数: {other}\n{usage}")),
+                }
+                index += 1;
+            }
+            let target = target.ok_or_else(|| usage.to_string())?;
+            drop(connection);
+            let state = open_cli_write_state()?;
+            let created = plan::create_promotion(&state, source, release_id, &target, "cli")?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&created)
                     .map_err(|error| format!("输出失败: {error}"))?
             );
             Ok(())

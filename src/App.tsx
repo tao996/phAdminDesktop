@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./App.css";
 import { TopBar } from "./components/TopBar";
 import { Sidebar } from "./components/Sidebar";
@@ -29,11 +29,17 @@ import {
   type TerminalLineType,
 } from "./data/mock";
 import { listen } from "@tauri-apps/api/event";
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
 import { parseCommandLine } from "./lib/command";
 import {
   canUseTauri,
   loadWorkspace,
   loadDeploymentConfig,
+  listPlans,
   listRuns,
   runCommand,
   startDeploy,
@@ -80,6 +86,7 @@ import {
   type ServerInput,
   type DeployFinished,
   type DeployStepEvent,
+  type PlanRecord,
   type RunFinished,
   type RunOutput,
   type WorkspaceResponse,
@@ -437,6 +444,59 @@ function App() {
     return () => {
       disposed = true;
       unlisten.forEach((stop) => stop());
+    };
+  }, []);
+
+  // 轮询计划状态：AI 通过 CLI/MCP 执行完成后，在桌面端弹通知。
+  const planStatuses = useRef<Map<string, string> | null>(null);
+  useEffect(() => {
+    if (!canUseTauri()) return;
+    let disposed = false;
+
+    const notifyFinished = async (plan: PlanRecord) => {
+      const title =
+        plan.status === "succeeded" ? "AI 计划执行成功" : "AI 计划执行失败";
+      const body = `${plan.kind} · ${plan.id}`;
+      setToast({ id: Date.now(), message: title });
+      try {
+        let granted = await isPermissionGranted();
+        if (!granted) granted = (await requestPermission()) === "granted";
+        if (granted) sendNotification({ title, body });
+      } catch {
+        // 通知不可用时只保留应用内提示
+      }
+    };
+
+    const poll = async () => {
+      try {
+        const plans = await listPlans(undefined, 20);
+        if (disposed) return;
+        const next = new Map(plans.map((plan) => [plan.id, plan.status]));
+        const previous = planStatuses.current;
+        if (previous) {
+          for (const plan of plans) {
+            const before = previous.get(plan.id);
+            if (
+              before &&
+              before !== plan.status &&
+              (plan.status === "succeeded" || plan.status === "failed")
+            ) {
+              void notifyFinished(plan);
+              setRunsVersion((value) => value + 1);
+            }
+          }
+        }
+        planStatuses.current = next;
+      } catch {
+        // 数据库被占用 / 窗口未就绪时下一轮再试
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => void poll(), 5000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
     };
   }, []);
 

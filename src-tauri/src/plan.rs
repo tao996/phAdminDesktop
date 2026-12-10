@@ -502,6 +502,46 @@ fn rollback_config_on_failure(
     services::config::rollback_applied_config(state, deployment_id, &applied.files).map(Some)
 }
 
+/// 把目标主仓库重置到指定 commit，然后重新部署；回滚与晋级共用。
+fn reset_and_deploy(
+    state: &AppState,
+    data_dir: &Path,
+    deployment_id: &str,
+    commit: &str,
+    progress: &dyn Fn(&str),
+) -> Result<Value, String> {
+    if commit.len() < 7
+        || !commit
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    {
+        return Err(format!("没有有效的 commit: {commit}"));
+    }
+    let target = {
+        let connection = state
+            .db
+            .lock()
+            .map_err(|error| format!("数据库连接被占用: {error}"))?;
+        runner::load_target(&connection, deployment_id)?
+    };
+    let base = target.remote_path.trim_end_matches(['/', '\\']);
+    let args = vec![
+        format!("--git-dir={base}/.git"),
+        format!("--work-tree={base}"),
+        "reset".to_string(),
+        "--hard".to_string(),
+        commit.to_string(),
+    ];
+    progress("重置代码");
+    let (success, output) = runner::capture_target_command(&target, "git", &args)?;
+    if !success {
+        return Err(format!("代码重置失败: {}", output.trim()));
+    }
+    progress("重新部署");
+    let deploy = services::deploy::run(state, data_dir, deployment_id, true)?;
+    Ok(serde_json::json!({"git": output, "deploy": deploy}))
+}
+
 fn execute(
     state: &AppState,
     data_dir: &Path,
@@ -785,6 +825,69 @@ fn execute(
             })
             .to_string())
         }
+        "release.promote" => {
+            let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
+            let release_id = payload
+                .get("releaseId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "release.promote 缺少 releaseId".to_string())?;
+            let source_deployment_id = payload
+                .get("sourceDeploymentId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "release.promote 缺少 sourceDeploymentId".to_string())?;
+            let release = {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|error| format!("数据库连接被占用: {error}"))?;
+                let release = crate::release::get(&connection, release_id)?;
+                if release.deployment_id != source_deployment_id {
+                    return Err("发布记录不属于来源部署".to_string());
+                }
+                let same_project: i64 = connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM deployments source
+                         JOIN deployments target ON source.project_id = target.project_id
+                         WHERE source.id = ?1 AND target.id = ?2",
+                        [source_deployment_id, plan.deployment_id.as_str()],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| format!("检查项目关系失败: {error}"))?;
+                if same_project == 0 {
+                    return Err("来源与目标部署不属于同一项目".to_string());
+                }
+                release
+            };
+
+            let outcome = reset_and_deploy(
+                state,
+                data_dir,
+                &plan.deployment_id,
+                &release.commit_sha,
+                progress,
+            )?;
+            {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|error| format!("数据库连接被占用: {error}"))?;
+                let _ = crate::release::create(
+                    &connection,
+                    &plan.deployment_id,
+                    &release.commit_sha,
+                    "",
+                    "",
+                    "",
+                    "",
+                    "promoted",
+                );
+            }
+            Ok(serde_json::json!({
+                "release": release,
+                "target": outcome,
+            })
+            .to_string())
+        }
         "release.rollback" => {
             let payload: Value = serde_json::from_str(&plan.payload_json).unwrap_or(Value::Null);
             let release_id = payload
@@ -811,28 +914,13 @@ fn execute(
             {
                 return Err(format!("发布记录没有有效的 commit: {}", release.commit_sha));
             }
-            let target = {
-                let connection = state
-                    .db
-                    .lock()
-                    .map_err(|error| format!("数据库连接被占用: {error}"))?;
-                runner::load_target(&connection, &plan.deployment_id)?
-            };
-            let base = target.remote_path.trim_end_matches(['/', '\\']);
-            let args = vec![
-                format!("--git-dir={base}/.git"),
-                format!("--work-tree={base}"),
-                "reset".to_string(),
-                "--hard".to_string(),
-                release.commit_sha.clone(),
-            ];
-            progress("回滚代码");
-            let (success, output) = runner::capture_target_command(&target, "git", &args)?;
-            if !success {
-                return Err(format!("代码回滚失败: {}", output.trim()));
-            }
-            progress("重新部署");
-            let deploy = services::deploy::run(state, data_dir, &plan.deployment_id, true)?;
+            let outcome = reset_and_deploy(
+                state,
+                data_dir,
+                &plan.deployment_id,
+                &release.commit_sha,
+                progress,
+            )?;
             {
                 let connection = state
                     .db
@@ -851,8 +939,7 @@ fn execute(
             }
             Ok(serde_json::json!({
                 "release": release,
-                "git": output,
-                "deploy": deploy,
+                "target": outcome,
             })
             .to_string())
         }
@@ -915,6 +1002,63 @@ pub fn create_rollback(state: &AppState, deployment_id: &str) -> Result<Plan, St
             payload: serde_json::json!({"releaseId": previous.id}),
             risk: "high",
             created_by: "gui",
+            ttl_seconds: PLAN_TTL_SECONDS,
+        },
+    )
+}
+
+/// 从来源部署的某个发布创建「晋级到目标部署」的计划；仍走正常审批。
+pub fn create_promotion(
+    state: &AppState,
+    source: &str,
+    release_id: &str,
+    target: &str,
+    created_by: &str,
+) -> Result<Plan, String> {
+    let connection = state
+        .db
+        .lock()
+        .map_err(|error| format!("数据库连接被占用: {error}"))?;
+    let source_deployment = crate::db::resolve_project_deployment(&connection, source)?
+        .ok_or_else(|| format!("项目不存在: {source}"))?;
+    let target_deployment = crate::db::resolve_project_deployment(&connection, target)?
+        .ok_or_else(|| format!("项目不存在: {target}"))?;
+    if source_deployment == target_deployment {
+        return Err("来源与目标部署相同".to_string());
+    }
+    let same_project: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM deployments source
+             JOIN deployments target ON source.project_id = target.project_id
+             WHERE source.id = ?1 AND target.id = ?2",
+            [&source_deployment, &target_deployment],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("检查项目关系失败: {error}"))?;
+    if same_project == 0 {
+        return Err("来源与目标部署不属于同一项目".to_string());
+    }
+    let release = if release_id == "latest" {
+        crate::release::latest_deployed(&connection, &source_deployment)?
+            .ok_or_else(|| "来源部署没有发布记录".to_string())?
+    } else {
+        crate::release::get(&connection, release_id)?
+    };
+    if release.deployment_id != source_deployment {
+        return Err("发布记录不属于来源部署".to_string());
+    }
+    create(
+        &connection,
+        PlanInput {
+            deployment_id: &target_deployment,
+            kind: "release.promote",
+            payload: serde_json::json!({
+                "releaseId": release.id,
+                "sourceDeploymentId": source_deployment,
+                "commit": release.commit_sha,
+            }),
+            risk: "high",
+            created_by,
             ttl_seconds: PLAN_TTL_SECONDS,
         },
     )
@@ -1287,6 +1431,51 @@ mod tests {
             .expect("count");
         assert_eq!(open_approvals, 1);
         drop(connection);
+        drop(state);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn promotion_plan_requires_same_project_and_source_release() {
+        let (path, connection) = temp_db();
+        connection
+            .execute_batch(
+                "INSERT INTO servers (id, name, host, environment, status, latency)
+                    VALUES ('s2', 's2', '127.0.0.1', 'test', 'running', '0');
+                 INSERT INTO deployments (id, server_id, project_id, remote_path)
+                    VALUES ('deploy-2', 's2', 'p1', '/tmp/deploy-2');
+                 INSERT INTO projects (id, name, title) VALUES ('p2', 'p2', 'p2');
+                 INSERT INTO deployments (id, server_id, project_id, remote_path)
+                    VALUES ('deploy-3', 's1', 'p2', '/tmp/deploy-3');",
+            )
+            .expect("fixture");
+        let release = crate::release::create(
+            &connection,
+            "deploy-1",
+            "abc1234",
+            "",
+            "",
+            "",
+            "",
+            "deployed",
+        )
+        .expect("release");
+        let state = AppState::new(connection);
+
+        let plan = create_promotion(&state, "deploy-1", &release.id, "deploy-2", "cli")
+            .expect("promote plan");
+        assert_eq!(plan.kind, "release.promote");
+        assert_eq!(plan.deployment_id, "deploy-2");
+        assert_eq!(plan.risk, "high");
+        let payload: Value = serde_json::from_str(&plan.payload_json).expect("payload");
+        assert_eq!(payload["releaseId"], release.id);
+        assert_eq!(payload["sourceDeploymentId"], "deploy-1");
+        assert_eq!(payload["commit"], "abc1234");
+
+        assert!(create_promotion(&state, "deploy-1", &release.id, "deploy-3", "cli").is_err());
+        assert!(create_promotion(&state, "deploy-1", &release.id, "deploy-1", "cli").is_err());
+        assert!(create_promotion(&state, "deploy-2", &release.id, "deploy-1", "cli").is_err());
+
         drop(state);
         let _ = std::fs::remove_file(path);
     }
