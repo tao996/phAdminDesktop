@@ -38,6 +38,20 @@ fn sibling_path() -> Result<PathBuf, String> {
     Ok(parent.join(binary_name()))
 }
 
+/// MCP / 客户端接入使用的 CLI 路径：优先随应用构建的同级文件（版本最新），
+/// 其次才是复制到应用数据目录、可能过期的已安装副本。
+pub(crate) fn cli_command_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let sibling = sibling_path()?;
+    if sibling.is_file() {
+        return Ok(sibling);
+    }
+    let installed = installed_path(app)?;
+    if installed.is_file() {
+        return Ok(installed);
+    }
+    Err("phadmin-cli 未安装：请先在设置里安装 CLI".to_string())
+}
+
 fn describe(path: Option<&Path>) -> DiagnosticCliInfo {
     match path {
         Some(path) if path.is_file() => DiagnosticCliInfo {
@@ -71,9 +85,6 @@ pub fn diagnostic_cli_info(app: AppHandle) -> Result<DiagnosticCliInfo, String> 
 #[tauri::command]
 pub fn install_diagnostic_cli(app: AppHandle) -> Result<DiagnosticCliInfo, String> {
     let destination = installed_path(&app)?;
-    if destination.is_file() {
-        return Ok(describe(Some(&destination)));
-    }
     let source = sibling_path()?;
     if !source.is_file() {
         return Err(format!(
@@ -117,29 +128,51 @@ pub struct DiagnosticCliStatus {
     pub installed: bool,
     pub on_path: bool,
     pub bin_dir: String,
+    pub cli_version: String,
+    pub app_version: String,
+    pub version_matches: bool,
 }
 
 fn cli_status(app: &AppHandle) -> Result<DiagnosticCliStatus, String> {
     let installed = installed_path(app)?;
     let installed_exists = installed.is_file();
     let sibling = sibling_path()?;
-    let command = if installed_exists {
-        format!("\"{}\"", installed.display())
+    let (command, resolved) = if installed_exists {
+        (
+            format!("\"{}\"", installed.display()),
+            Some(installed.clone()),
+        )
     } else if sibling.is_file() {
-        format!("\"{}\"", sibling.display())
+        (format!("\"{}\"", sibling.display()), Some(sibling.clone()))
     } else {
-        "phadmin-cli".to_string()
+        ("phadmin-cli".to_string(), None)
     };
     let bin_dir = installed
         .parent()
         .map(|path| path.to_string_lossy().to_string())
         .unwrap_or_default();
     let on_path = user_path_contains(Path::new(&bin_dir))?;
+    let cli_version = resolved
+        .and_then(|path| {
+            std::process::Command::new(path)
+                .arg("--version")
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        })
+        .map(|text| text.split_whitespace().last().unwrap_or(&text).to_string())
+        .unwrap_or_default();
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+    let version_matches = !cli_version.is_empty() && cli_version == app_version;
     Ok(DiagnosticCliStatus {
         command,
         installed: installed_exists,
         on_path,
         bin_dir,
+        cli_version,
+        app_version,
+        version_matches,
     })
 }
 

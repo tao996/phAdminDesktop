@@ -425,6 +425,9 @@ export interface DiagnosticCliStatus {
   installed: boolean;
   onPath: boolean;
   binDir: string;
+  cliVersion: string;
+  appVersion: string;
+  versionMatches: boolean;
 }
 
 export async function diagnosticCliStatus(): Promise<DiagnosticCliStatus> {
@@ -437,6 +440,21 @@ export async function addDiagnosticCliToPath(): Promise<DiagnosticCliStatus> {
 
 export async function installDiagnosticCli(): Promise<DiagnosticCliInfo> {
   return invoke<DiagnosticCliInfo>("install_diagnostic_cli");
+}
+
+export async function mcpSelfCheck(): Promise<string> {
+  return invoke<string>("mcp_self_check");
+}
+
+export interface ClientSetupResult {
+  client: string;
+  message: string;
+}
+
+export async function mcpClientSetup(
+  client: string,
+): Promise<ClientSetupResult> {
+  return invoke<ClientSetupResult>("mcp_client_setup", { client });
 }
 
 export async function writeExportFile(path: string, content: string): Promise<void> {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Server } from "../data/mock";
 import { Icon } from "./Icon";
+import { McpStatus } from "./McpStatus";
 
 interface TopBarProps {
   servers: Server[];
@@ -105,6 +106,7 @@ export function TopBar({
       </div>
 
       <div className="topbar-actions">
+        <McpStatus />
         <button
           className="icon-button"
           type="button"

@@ -16,6 +16,7 @@ mod hash;
 mod host_nginx;
 mod lock;
 mod mcp;
+mod mcp_setup;
 mod models;
 mod plan;
 mod plan_commands;
@@ -133,6 +134,8 @@ pub fn run() {
             diagnostic_tools::install_diagnostic_cli,
             diagnostic_tools::add_diagnostic_cli_to_path,
             diagnostic_tools::write_export_file,
+            mcp_setup::mcp_client_setup,
+            mcp_setup::mcp_self_check,
             env_vars::list_env_vars,
             env_vars::set_env_var,
             env_vars::delete_env_var,

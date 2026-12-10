@@ -37,7 +37,8 @@ export type IconName =
   | "wifi"
   | "wifi-off"
   | "eye"
-  | "eye-off";
+  | "eye-off"
+  | "help";
 
 interface IconProps {
   name: IconName;
@@ -247,6 +248,14 @@ function paths(name: IconName): ReactNode {
           <path d="m2 2 20 20" />
           <path d="M6.7 6.7C3.7 8.6 2 12 2 12s3.5 6 10 6c1.7 0 3.2-.5 4.5-1.2M9.9 5.2A11 11 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-2.2 3.2" />
           <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+        </>
+      );
+    case "help":
+      return (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M9.1 9a3 3 0 1 1 4.3 2.7c-.8.4-1.4 1.1-1.4 2v.3" />
+          <path d="M12 17h.01" />
         </>
       );
   }

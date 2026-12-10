@@ -2,37 +2,13 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   canUseTauri,
-  addDiagnosticCliToPath,
   countServerReferences,
-  diagnosticCliStatus,
   getLocalRepoPath,
   getServerConfig,
   setLocalRepoPath,
-  type DiagnosticCliStatus,
   type ServerInput,
 } from "../api/workspace";
 import { Icon } from "./Icon";
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const textarea = document.createElement("textarea");
-      textarea.value = text;
-      textarea.style.position = "fixed";
-      textarea.style.opacity = "0";
-      document.body.appendChild(textarea);
-      textarea.select();
-      const copied = document.execCommand("copy");
-      textarea.remove();
-      return copied;
-    } catch {
-      return false;
-    }
-  }
-}
 
 interface ServerModalProps {
   /** 传入 id 表示修改已有服务器，否则为新增。 */
@@ -486,47 +462,6 @@ interface SettingsModalProps {
 export function SettingsModal({ onClose, onOpenDataDir }: SettingsModalProps) {
   const [localRepo, setLocalRepo] = useState("");
   const [repoStatus, setRepoStatus] = useState<string | null>(null);
-  const [cliStatus, setCliStatus] = useState<DiagnosticCliStatus | null>(null);
-  const [cliNotice, setCliNotice] = useState("");
-  const [checkingCli, setCheckingCli] = useState(false);
-  const [addingCliPath, setAddingCliPath] = useState(false);
-  const [copied, setCopied] = useState("");
-
-  const loadCliStatus = async () => {
-    if (!canUseTauri()) return;
-    setCheckingCli(true);
-    setCliNotice("");
-    try {
-      setCliStatus(await diagnosticCliStatus());
-    } catch (reason) {
-      setCliNotice(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setCheckingCli(false);
-    }
-  };
-
-  useEffect(() => {
-    void loadCliStatus();
-  }, []);
-
-  const addCliToPath = async () => {
-    if (addingCliPath) return;
-    setAddingCliPath(true);
-    setCliNotice("");
-    try {
-      const status = await addDiagnosticCliToPath();
-      setCliStatus(status);
-      setCliNotice(
-        status.onPath
-          ? "已加入用户 PATH，新开的终端即可使用 phadmin-cli"
-          : "CLI 已安装，但 PATH 尚未包含该目录",
-      );
-    } catch (reason) {
-      setCliNotice(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setAddingCliPath(false);
-    }
-  };
 
   useEffect(() => {
     let cancelled = false;
@@ -556,33 +491,6 @@ export function SettingsModal({ onClose, onOpenDataDir }: SettingsModalProps) {
     } catch (reason) {
       setRepoStatus(reason instanceof Error ? reason.message : String(reason));
     }
-  };
-
-  const cliPath = (cliStatus?.command ?? "phadmin-cli").replace(/^"|"$/g, "");
-  const mcpSnippets = {
-    claude: {
-      label: "Claude Code",
-      text: `claude mcp add phadmin -- "${cliPath}" mcp`,
-    },
-    cursor: {
-      label: "Cursor",
-      text: JSON.stringify(
-        { mcpServers: { phadmin: { command: cliPath, args: ["mcp"] } } },
-        null,
-        2,
-      ),
-    },
-    codex: {
-      label: "Codex",
-      text: `[mcp_servers.phadmin]\ncommand = '${cliPath}'\nargs = ['mcp']`,
-    },
-  } as const;
-
-  const copySnippet = async (key: keyof typeof mcpSnippets) => {
-    const snippet = mcpSnippets[key];
-    const ok = await copyText(snippet.text);
-    setCopied(ok ? `${snippet.label} 配置已复制` : "复制失败");
-    window.setTimeout(() => setCopied(""), 2500);
   };
 
   return (
@@ -625,75 +533,6 @@ export function SettingsModal({ onClose, onOpenDataDir }: SettingsModalProps) {
                 <Icon name="folder" size={13} />
                 打开目录
               </button>
-            </div>
-          </div>
-          <div className="settings-row">
-            <div>
-              <strong>命令行诊断</strong>
-              <small>phadmin-cli 是否已安装并加入用户 PATH</small>
-            </div>
-            <div className="heading-actions">
-              <code className="settings-cli-command">
-                {cliStatus?.command ?? (checkingCli ? "检查中…" : "未检测")}
-              </code>
-              {cliStatus && (
-                <span className={cliStatus.onPath ? "tag success" : "tag warning"}>
-                  {cliStatus.onPath ? "已在 PATH" : "未加入 PATH"}
-                </span>
-              )}
-              <button
-                type="button"
-                className="button secondary small"
-                disabled={checkingCli || addingCliPath}
-                onClick={() => void loadCliStatus()}
-              >
-                <Icon name="refresh" size={13} />
-                检查
-              </button>
-              {(!cliStatus?.onPath || !cliStatus?.installed) && (
-                <button
-                  type="button"
-                  className="button primary small"
-                  disabled={addingCliPath}
-                  onClick={() => void addCliToPath()}
-                >
-                  <Icon name="plus" size={13} />
-                  {addingCliPath
-                    ? "添加中…"
-                    : cliStatus?.installed
-                      ? "添加到 PATH"
-                      : "安装并添加 PATH"}
-                </button>
-              )}
-            </div>
-          </div>
-          {cliNotice && (
-            <div className="settings-note">
-              <span className="muted-caption">{cliNotice}</span>
-            </div>
-          )}
-          <div className="settings-row">
-            <div>
-              <strong>MCP 接入</strong>
-              <small>
-                复制客户端配置；CLI 未安装时先点上面的「安装并添加 PATH」，详见 docs/mcp.md
-              </small>
-            </div>
-            <div className="heading-actions">
-              {(Object.keys(mcpSnippets) as (keyof typeof mcpSnippets)[]).map(
-                (key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className="button secondary small"
-                    onClick={() => void copySnippet(key)}
-                  >
-                    <Icon name="copy" size={13} />
-                    {mcpSnippets[key].label}
-                  </button>
-                ),
-              )}
-              {copied && <span className="muted-caption">{copied}</span>}
             </div>
           </div>
           <div className="settings-row">

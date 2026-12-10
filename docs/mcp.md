@@ -16,7 +16,7 @@ C:\path\to\phadmin-cli.exe mcp
 
 ## 客户端配置
 
-桌面端「设置 → MCP 接入」可以按当前 `phadmin-cli` 路径一键复制下面的配置。
+桌面端「设置 → MCP 接入」可以复制各客户端的配置命令；顶栏 MCP 按钮可运行一次自检（initialize + tools/list）。下面是等价的手工配置。
 
 ### Claude Code
 
@@ -57,6 +57,52 @@ claude mcp add phadmin -- "C:\Users\<user>\AppData\Roaming\cn.gu19.phadmin.deskt
 command = 'C:\Users\<user>\AppData\Roaming\cn.gu19.phadmin.desktop\bin\phadmin-cli.exe'
 args = ['mcp']
 ```
+
+### OpenCode（V2）
+
+```sh
+opencode mcp add phadmin --global -- "C:\Users\<user>\AppData\Roaming\cn.gu19.phadmin.desktop\bin\phadmin-cli.exe" mcp
+```
+
+或全局配置 `~/.config/opencode/opencode.jsonc`：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "phadmin": {
+        "type": "local",
+        "command": [
+          "C:\\Users\\<user>\\AppData\\Roaming\\cn.gu19.phadmin.desktop\\bin\\phadmin-cli.exe",
+          "mcp",
+        ],
+      },
+    },
+  },
+}
+```
+
+用 `opencode mcp list` 查看连接状态。
+
+旧版 OpenCode（如 1.19.x）的 CLI 不支持 `--global`，也不会真正写入配置；直接编辑 `~/.config/opencode/opencode.jsonc` 的 `mcp.servers`（桌面端顶栏 MCP 帮助里的「运行」会自动处理）。
+
+### DeepSeek Harness
+
+在 profile 的 patch 文件（如 `$DSH_HOME/profiles/web/cordis.patch.yml`）里加一个 MCP client 条目：
+
+```yaml
+- insert:
+    - id: mcp-phadmin
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: phadmin
+        transport: stdio
+        command: 'C:\Users\<user>\AppData\Roaming\cn.gu19.phadmin.desktop\bin\phadmin-cli.exe'
+        args: ['mcp']
+```
+
+不同 DSH 版本对 patch 结构（`- insert:` 或普通列表项）可能不同，用 `dsh web --dump-config` 验证。工具名会以 `mcp__phadmin__<tool>` 出现。
 
 ## 工具
 

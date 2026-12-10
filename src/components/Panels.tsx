@@ -227,6 +227,7 @@ function ReleaseCard({
           </span>
         )}
       </div>
+       <div className="p-block">
       {error && <div className="empty-inline error">{error}</div>}
       {!error && !loaded && (
         <div className="empty-inline">正在读取发布记录…</div>
@@ -262,6 +263,7 @@ function ReleaseCard({
           )}
         </div>
       )}
+      </div>
     </section>
   );
 }
@@ -1414,7 +1416,7 @@ export function NginxPanel({
               <h3>Nginx 日志</h3>
             </div>
           </div>
-          <p className="muted-caption">
+          <p className="muted-caption px-block">
             读取宿主机 /var/log/nginx 最近 200 行，输出到下方终端。
           </p>
           <div className="form-actions stacked">
@@ -1470,16 +1472,17 @@ function MigrationStatusCard({ project }: { project: Project }) {
           <h3>迁移状态</h3>
         </div>
         <button
-          type="button"
-          className="button secondary small"
-          disabled={loading}
-          title="读取服务器上各模块的 migration-version 与待执行版本，不会修改任何文件"
-          onClick={load}
+        type="button"
+        className="button secondary small"
+        disabled={loading}
+        title="读取服务器上各模块的 migration-version 与待执行版本，不会修改任何文件"
+        onClick={load}
         >
-          <Icon name="refresh" size={12} />
-          {loading ? "检查中…" : "检查迁移状态"}
+        <Icon name="refresh" size={12} />
+        {loading ? "检查中…" : "检查迁移状态"}
         </button>
       </div>
+      <div className="px-block">
       {error && <div className="empty-inline error">{error}</div>}
       {!error && !status && !loading && (
         <div className="empty-inline">
@@ -1518,6 +1521,7 @@ function MigrationStatusCard({ project }: { project: Project }) {
           </div>
         </>
       )}
+      </div>
     </section>
   );
 }
@@ -1664,10 +1668,12 @@ export function DatabasePanel({
             </div>
             <span className="muted-caption">crontab + mysqldump</span>
           </div>
+          <div className="px-block">
           <p className="muted-caption">
             在服务器安装每日 crontab：mysqldump 压缩到
             <code> &lt;remote&gt;/docker/storage/backup/mysql</code>，超过保留天数自动删除。
           </p>
+          </div>
           <div className="form-grid">
             <label className="field">
               <span>执行时间</span>
