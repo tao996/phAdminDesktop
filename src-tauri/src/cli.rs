@@ -34,6 +34,8 @@ const HELP: &str = r#"PhAdmin Desktop 诊断命令行
   phadmin-cli release list <项目> [--limit N]
   phadmin-cli release show <release_id>
   phadmin-cli release diff <release_id> [--against <release_id>]
+  phadmin-cli audit list [--deployment 项目] [--plan plan_id] [--limit N]
+  phadmin-cli audit export [--format json|markdown] [--output 文件]
   phadmin-cli diagnose <项目或部署ID> [--format markdown|json] [--output 文件]
   phadmin-cli error <项目或部署ID>     diagnose 的别名
   phadmin-cli logs <项目> [--source app|php|nginx|nginx-error]
@@ -1008,6 +1010,89 @@ fn run_release(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn run_audit(args: &[String]) -> Result<(), String> {
+    let usage = "用法: phadmin-cli audit list|export [--deployment 项目] [--plan plan_id] [--limit N] [--format json|markdown] [--output 文件]";
+    let action = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_string())?;
+    let mut deployment: Option<String> = None;
+    let mut plan_id: Option<String> = None;
+    let mut limit = 100i64;
+    let mut format = "json".to_string();
+    let mut output: Option<String> = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--deployment" => {
+                index += 1;
+                deployment = Some(args.get(index).ok_or("--deployment 需要项目")?.clone());
+            }
+            "--plan" => {
+                index += 1;
+                plan_id = Some(args.get(index).ok_or("--plan 需要 plan_id")?.clone());
+            }
+            "--limit" => {
+                index += 1;
+                limit = args
+                    .get(index)
+                    .ok_or("--limit 需要数字")?
+                    .parse()
+                    .map_err(|_| "--limit 必须是数字".to_string())?;
+            }
+            "--format" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or("--format 需要 json/markdown")?
+                    .to_lowercase();
+                if value != "json" && value != "markdown" {
+                    return Err("--format 只能是 json 或 markdown".to_string());
+                }
+                format = value;
+            }
+            "--output" | "-o" => {
+                index += 1;
+                output = Some(args.get(index).ok_or("--output 需要文件路径")?.clone());
+            }
+            other => return Err(format!("未知参数: {other}\n{usage}")),
+        }
+        index += 1;
+    }
+
+    let connection = open_cli_read_connection()?;
+    let deployment_id = match deployment {
+        Some(target) => Some(resolve_project(&connection, &target)?),
+        None => None,
+    };
+    let records = crate::audit::list(
+        &connection,
+        deployment_id.as_deref(),
+        plan_id.as_deref(),
+        limit,
+    )?;
+    match action {
+        "list" => println!(
+            "{}",
+            serde_json::to_string_pretty(&records).map_err(|error| format!("输出失败: {error}"))?
+        ),
+        "export" => {
+            let content = if format == "markdown" {
+                crate::audit::markdown(&records)
+            } else {
+                format!(
+                    "{}\n",
+                    serde_json::to_string_pretty(&records)
+                        .map_err(|error| format!("输出失败: {error}"))?
+                )
+            };
+            write_output(&content, output.as_deref())?;
+        }
+        other => return Err(format!("未知 audit 操作: {other}\n{usage}")),
+    }
+    Ok(())
+}
+
 fn resolve_deployment(connection: &rusqlite::Connection, query: &str) -> Result<String, String> {
     if let Some(id) = db::resolve_project_deployment(connection, query)? {
         return Ok(id);
@@ -1258,6 +1343,7 @@ pub fn run() -> Result<(), String> {
         "config" => run_config(rest)?,
         "policy" => run_policy(rest)?,
         "release" => run_release(rest)?,
+        "audit" => run_audit(rest)?,
         "diagnose" | "error" => run_diagnose(rest)?,
         "logs" => run_logs(rest)?,
         "containers" => run_containers(rest)?,

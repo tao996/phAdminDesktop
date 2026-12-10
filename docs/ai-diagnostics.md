@@ -95,6 +95,10 @@ src-tauri/target/debug/phadmin-cli.exe
 .\phadmin-cli.cmd release diff <release_id> --against <older_release_id>
 .\phadmin-cli.cmd plan create yihe release.rollback --risk high --payload '{"releaseId":"latest"}'
 
+# 审计事件 / 导出
+.\phadmin-cli.cmd audit list --limit 20
+.\phadmin-cli.cmd audit export --deployment yihe --format markdown --output audit.md
+
 # 给 AI 用的结构化输出
 .\phadmin-cli.cmd error yihe --format json
 

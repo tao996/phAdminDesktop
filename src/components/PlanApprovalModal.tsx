@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
   applyPlan,
   approvePlan,
@@ -10,6 +11,7 @@ import {
   loadWorkspace,
   rejectPlan,
   saveDeployPolicy,
+  writeExportFile,
   type AuditRecord,
   type DeployPolicy,
   type DeploymentPolicyView,
@@ -481,6 +483,21 @@ export function PlanApprovalModal({
     }
   };
 
+  const exportAudit = async () => {
+    if (!canUseTauri()) return;
+    try {
+      const path = await save({
+        defaultPath: "phadmin-audit.json",
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (!path) return;
+      await writeExportFile(path, JSON.stringify(auditEvents, null, 2));
+      onNotify(`已导出：${path}`);
+    } catch (reason) {
+      onNotify(messageOf(reason));
+    }
+  };
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
@@ -711,6 +728,17 @@ export function PlanApprovalModal({
             </>
           ) : tab === "audit" ? (
             <>
+              <div className="plan-actions">
+                <button
+                  type="button"
+                  className="mini-button"
+                  disabled={auditEvents.length === 0}
+                  onClick={() => void exportAudit()}
+                >
+                  <Icon name="download" size={11} />
+                  导出 JSON
+                </button>
+              </div>
               {auditLoading && <div className="runs-empty">正在读取审计事件…</div>}
               {!auditLoading && auditError && (
                 <div className="runs-empty error">{auditError}</div>

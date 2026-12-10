@@ -99,6 +99,39 @@ pub fn list(
         .map_err(|error| format!("读取审计日志失败: {error}"))
 }
 
+/// 审计事件的 Markdown 导出（列表 + 每条 detail）。
+pub fn markdown(records: &[AuditRecord]) -> String {
+    let mut output = String::from("# PhAdmin 审计事件\n\n");
+    output.push_str("| 时间 | 动作 | 执行者 | 部署 | 计划 | 任务 |\n");
+    output.push_str("|---|---|---|---|---|---|\n");
+    for record in records {
+        let field = |value: &str| {
+            if value.is_empty() {
+                "-".to_string()
+            } else {
+                value.to_string()
+            }
+        };
+        output.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            record.created_at,
+            record.action,
+            record.actor,
+            field(&record.deployment_id),
+            field(&record.plan_id),
+            field(&record.run_id),
+        ));
+    }
+    output.push_str("\n## 详情\n\n");
+    for record in records {
+        output.push_str(&format!(
+            "### {} · {}\n\n```json\n{}\n```\n\n",
+            record.action, record.created_at, record.detail_json
+        ));
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +178,12 @@ mod tests {
                 .expect("list")
                 .is_empty()
         );
+
+        let events = list(&connection, None, None, 10).expect("list");
+        let markdown = markdown(&events);
+        assert!(markdown.contains("# PhAdmin 审计事件"));
+        assert!(markdown.contains("deploy.start"));
+        assert!(markdown.contains("\"steps\":3"));
 
         drop(connection);
         let _ = std::fs::remove_file(path);

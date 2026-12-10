@@ -767,3 +767,10 @@ cargo fmt --check
 - 超限时直接返回 `isError` 内容，不进入计划执行：已批准的 token 不会被消费；
 - 单测覆盖「第一次执行（失败也算一次）→ 第二次被上限拒绝」；
 - 验证：`cargo test` 136 passed（5 ignored）、clippy / fmt 通过。
+
+## M5 治理：审计导出（2026-12-10）
+
+- `audit::markdown`：审计事件导出为 Markdown（表格 + 每条 detail JSON）；
+- `phadmin-cli audit list|export`：支持 `--deployment`、`--plan`、`--limit`、`--format json|markdown`、`--output`；
+- 「AI 操作中心 → 审计」页签新增「导出 JSON」（系统保存对话框）；
+- 验证：`cargo test` 136 passed（5 ignored）、clippy / fmt / typecheck / build 通过；真实库导出 vbox3 最近 5 条审计事件正常。
