@@ -12,6 +12,15 @@ use serde_json::{Value, json};
 use crate::AppState;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
+/// 每次 MCP 会话最多执行多少次写工具（apply_plan）；0 表示不限。
+const DEFAULT_WRITE_LIMIT: u32 = 10;
+
+fn write_limit() -> u32 {
+    std::env::var("PHADMIN_MCP_MAX_WRITES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_WRITE_LIMIT)
+}
 
 #[cfg(test)]
 fn ignore(_: Value) {}
@@ -92,7 +101,18 @@ fn serve<R: BufRead, W: Write>(
     input: R,
     output: W,
 ) -> Result<(), String> {
+    serve_with_limit(state, data_dir, input, output, write_limit())
+}
+
+fn serve_with_limit<R: BufRead, W: Write>(
+    state: &AppState,
+    data_dir: &Path,
+    input: R,
+    output: W,
+    limit: u32,
+) -> Result<(), String> {
     let output = RefCell::new(output);
+    let mut writes = 0u32;
     for line in input.lines() {
         let line = line.map_err(|error| format!("读取 MCP 输入失败: {error}"))?;
         if line.trim().is_empty() {
@@ -133,7 +153,28 @@ fn serve<R: BufRead, W: Write>(
             current: Cell::new(0),
             send: &send,
         };
-        let outcome = handle(state, data_dir, &method, &params, &progress);
+        let mut blocked: Option<Value> = None;
+        if method == "tools/call"
+            && params.get("name").and_then(Value::as_str) == Some("apply_plan")
+        {
+            if limit > 0 && writes >= limit {
+                blocked = Some(json!({
+                    "content": [{
+                        "type": "text",
+                        "text": format!(
+                            "本次 MCP 会话的写操作已达上限（{limit} 次）；请结束会话后重试，或用 PHADMIN_MCP_MAX_WRITES 调整"
+                        )
+                    }],
+                    "isError": true
+                }));
+            } else {
+                writes += 1;
+            }
+        }
+        let outcome = match blocked {
+            Some(result) => Ok(result),
+            None => handle(state, data_dir, &method, &params, &progress),
+        };
         drop(progress);
 
         // 通知（没有 id）不应答。
@@ -793,6 +834,29 @@ mod tests {
                 && line.contains("\"progressToken\":\"p-1\"")
         }));
         assert!(lines.last().expect("response").contains("\"id\":1"));
+    }
+
+    #[test]
+    fn limits_write_tool_calls_per_session() {
+        let state = test_state();
+        let input = Cursor::new(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"apply_plan\",\"arguments\":{\"planId\":\"missing\",\"approval\":\"token\"}}}\n\
+             {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"apply_plan\",\"arguments\":{\"planId\":\"missing\",\"approval\":\"token\"}}}\n",
+        );
+        let mut output = Vec::new();
+        serve_with_limit(
+            &state,
+            Path::new("C:/tmp/phadmin-data"),
+            input,
+            &mut output,
+            1,
+        )
+        .expect("serve");
+        let text = String::from_utf8(output).expect("utf8");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("计划不存在"));
+        assert!(lines[1].contains("上限"));
     }
 
     #[test]

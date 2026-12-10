@@ -88,6 +88,7 @@ args = ['mcp']
 
 - 只读工具直接执行；`plan_create` 只写本地 SQLite；
 - `apply_plan` 必须带桌面端审批后的一次性 token，token 由 GUI 生成，MCP 不能自批；
+- 每次会话最多执行 10 次 `apply_plan`（`PHADMIN_MCP_MAX_WRITES` 可调，0 表示不限）；超限不会消费 token；
 - 不暴露任意 shell、任意 SQL、任意文件读写；
 - 工具结果沿用底层 service 的脱敏规则。
 
