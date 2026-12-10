@@ -13,6 +13,27 @@ import {
 } from "../api/workspace";
 import { Icon } from "./Icon";
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand("copy");
+      textarea.remove();
+      return copied;
+    } catch {
+      return false;
+    }
+  }
+}
+
 interface ServerModalProps {
   /** 传入 id 表示修改已有服务器，否则为新增。 */
   serverId?: string;
@@ -469,6 +490,7 @@ export function SettingsModal({ onClose, onOpenDataDir }: SettingsModalProps) {
   const [cliNotice, setCliNotice] = useState("");
   const [checkingCli, setCheckingCli] = useState(false);
   const [addingCliPath, setAddingCliPath] = useState(false);
+  const [copied, setCopied] = useState("");
 
   const loadCliStatus = async () => {
     if (!canUseTauri()) return;
@@ -534,6 +556,33 @@ export function SettingsModal({ onClose, onOpenDataDir }: SettingsModalProps) {
     } catch (reason) {
       setRepoStatus(reason instanceof Error ? reason.message : String(reason));
     }
+  };
+
+  const cliPath = (cliStatus?.command ?? "phadmin-cli").replace(/^"|"$/g, "");
+  const mcpSnippets = {
+    claude: {
+      label: "Claude Code",
+      text: `claude mcp add phadmin -- "${cliPath}" mcp`,
+    },
+    cursor: {
+      label: "Cursor",
+      text: JSON.stringify(
+        { mcpServers: { phadmin: { command: cliPath, args: ["mcp"] } } },
+        null,
+        2,
+      ),
+    },
+    codex: {
+      label: "Codex",
+      text: `[mcp_servers.phadmin]\ncommand = '${cliPath}'\nargs = ['mcp']`,
+    },
+  } as const;
+
+  const copySnippet = async (key: keyof typeof mcpSnippets) => {
+    const snippet = mcpSnippets[key];
+    const ok = await copyText(snippet.text);
+    setCopied(ok ? `${snippet.label} 配置已复制` : "复制失败");
+    window.setTimeout(() => setCopied(""), 2500);
   };
 
   return (
@@ -623,6 +672,30 @@ export function SettingsModal({ onClose, onOpenDataDir }: SettingsModalProps) {
               <span className="muted-caption">{cliNotice}</span>
             </div>
           )}
+          <div className="settings-row">
+            <div>
+              <strong>MCP 接入</strong>
+              <small>
+                复制客户端配置；CLI 未安装时先点上面的「安装并添加 PATH」，详见 docs/mcp.md
+              </small>
+            </div>
+            <div className="heading-actions">
+              {(Object.keys(mcpSnippets) as (keyof typeof mcpSnippets)[]).map(
+                (key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className="button secondary small"
+                    onClick={() => void copySnippet(key)}
+                  >
+                    <Icon name="copy" size={13} />
+                    {mcpSnippets[key].label}
+                  </button>
+                ),
+              )}
+              {copied && <span className="muted-caption">{copied}</span>}
+            </div>
+          </div>
           <div className="settings-row">
             <div>
               <strong>本地仓库</strong>

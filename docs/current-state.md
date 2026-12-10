@@ -836,3 +836,10 @@ cargo fmt --check
 - CLI：`db local-dump <项目> --tables a,b --mode seed|patch --output 相对路径`；
 - 本机 Laragon MySQL 实测：seed 输出 REPLACE、patch 输出 INSERT；ignored 真机测试通过；
 - 验证：`cargo test` 143 passed（7 ignored）、clippy / fmt 通过。
+
+## MCP 接入助手（2026-12-10）
+
+- 设置弹窗新增「MCP 接入」：按当前 `phadmin-cli` 路径一键复制 Claude Code / Cursor / Codex 配置；
+- 配合已有「命令行诊断」的安装 / PATH 按钮，完成一键安装 + 客户端接入；
+- 接入文档 [mcp.md](mcp.md) 同步；
+- 验证：`npm run typecheck`、`npm run build` 通过。

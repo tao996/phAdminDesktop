@@ -16,6 +16,8 @@ C:\path\to\phadmin-cli.exe mcp
 
 ## 客户端配置
 
+桌面端「设置 → MCP 接入」可以按当前 `phadmin-cli` 路径一键复制下面的配置。
+
 ### Claude Code
 
 ```powershell
