@@ -54,6 +54,36 @@ cargo clippy -- -D warnings
 cargo test
 ```
 
+## phadmin-cli
+
+`phadmin-cli` 与应用本体同属一个 crate（`src-tauri/src/bin/phadmin-cli.rs`），是只读诊断 + 计划执行的命令行入口，也是 MCP server 的启动命令。
+
+编译：
+
+```bash
+npm run build:cli           # debug：src-tauri/target/debug/phadmin-cli
+npm run build:cli:release   # release：src-tauri/target/release/phadmin-cli
+npm run build:sidecar       # 编译并复制为 Tauri sidecar（src-tauri/binaries）
+npm run build:sidecar:debug # 同上，debug 产物
+```
+
+`npm run tauri dev` / `npm run tauri build` 会自动构建 sidecar，无需手动执行。
+
+常用命令（仓库根目录的 `phadmin-cli.cmd` 会自动选择 debug/release 产物）：
+
+```bash
+phadmin-cli mcp                     # 启动 stdio MCP server（AI 客户端接入）
+phadmin-cli projects                # 列出项目
+phadmin-cli schema                  # 输出 SQLite schema
+phadmin-cli db status <project>     # 迁移版本对比 / 待执行列表
+phadmin-cli db backup <project>     # 备份数据库
+phadmin-cli plan create <project> <kind> --risk <low|medium|high>
+phadmin-cli plan list
+phadmin-cli apply <plan_id> --approval <token>
+```
+
+计划类型、数据库与 MCP 工具的完整说明见 [docs/ai-diagnostics.md](docs/ai-diagnostics.md) 与 [docs/mcp.md](docs/mcp.md)。
+
 ## 文档
 
 - [docs/README.md](docs/README.md) — 文档索引

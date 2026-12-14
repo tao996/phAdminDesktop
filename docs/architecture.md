@@ -287,7 +287,7 @@ SQLite 不存大文本日志、备份二进制、生成物全文。
 - 新增 `sync_git_item`：本地 filesystem / SSH 的 git 同步项支持 clone / pull，执行进入 runs 与日志；同步项级锁防止重复执行；
 - 新增 `sync_bundle_item`：本地 filesystem / SSH 的 bundle 同步项使用 `git bundle` + clone/fetch/merge，SSH 通过 scp 上传；执行结果写入 runs 与日志；
 - 新增 config.php 预览与生成：将 deployment_settings.config_json 转 PHP 数组字面量并套用模板，纳入 generated 与远程上传；`env.example` / compose / config.php 模板已固化；
-- 新增 `sync_ftp_item`：本地目录递归复制 / SSH `scp -r`，本地支持 excludes；
+- 新增 `sync_ftp_item`：本地目录递归复制 / SSH `scp -r`，本地支持 excludes；SSH 上传用 `<源>/.` 复制目录内容（否则 `scp -r` 在目标已存在时会生成 `dest/<源目录名>` 子目录、旧文件不变），结束后输出文件数与体积；
 - ftp/SFTP 基础同步已接入；`.env` / Nginx / docker-compose / config.php 可预览并写入本地 generated 目录，支持变更状态检测；生成文件可上传远程、写 `.bak-<millis>` 备份、检查差异、恢复并按可配置数量清理旧备份；上传后逐文件回读校验（vbox 已实测）；
 - `php admin` 依赖已清零：无导入、无 legacy 部署步骤、无 PHP fallback、终端不含 `php`；
 - 新增原生运维：宿主机 Nginx 发布/移除/reload/日志/环境检查、certbot SSL、迁移/seed/cron、重置代码、部署密钥、SSH 隧道、临时 phpMyAdmin；

@@ -921,6 +921,7 @@ function App() {
         .split(/\r?\n/)
         .filter((line) => line.trim() !== "")
         .forEach((line) => appendLine(projectId, "info", line));
+      appendLine(projectId, "success", "bundle 同步完成");
       setRunsVersion((value) => value + 1);
       setToast({ id: Date.now(), message: "bundle 同步完成" });
     } catch (error) {
@@ -944,6 +945,7 @@ function App() {
         .split(/\r?\n/)
         .filter((line) => line.trim() !== "")
         .forEach((line) => appendLine(projectId, "info", line));
+      appendLine(projectId, "success", "ftp 同步完成");
       setRunsVersion((value) => value + 1);
       setToast({ id: Date.now(), message: "ftp 同步完成" });
     } catch (error) {

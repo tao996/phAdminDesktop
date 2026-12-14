@@ -319,18 +319,30 @@ pub(crate) fn upload_to_target(
             .map_err(|error| format!("复制 bundle 失败: {error}"));
     }
 
-    scp_target(target, local_path, remote_path, false)
+    scp_target(target, local_path, remote_path, false).map(|_| ())
+}
+
+/// `scp -r` 复制的是目录本身：目标目录已存在时会生成 `dest/<源目录名>`，
+/// 旧文件原地不动（线上 boyu 因此把内容写进了 boyu/boyu，看起来“同步成功但没变”）。
+/// 上传“目录内容”必须把源写成 `<源>/.`，scp 才会展开到目标目录里。
+pub(crate) fn directory_upload_source(local_path: &Path) -> PathBuf {
+    local_path.join(".")
 }
 
 pub(crate) fn upload_dir_to_target(
     target: &Target,
     local_path: &Path,
     remote_path: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     if target.kind == "filesystem" {
         return Err("本地目录同步应使用本地复制".to_string());
     }
-    scp_target(target, local_path, remote_path, true)
+    scp_target(
+        target,
+        &directory_upload_source(local_path),
+        remote_path,
+        true,
+    )
 }
 
 /// 从目标机下载文件或目录到本地目录；目录用 `scp -r`。
@@ -448,7 +460,7 @@ fn scp_target(
     local_path: &Path,
     remote_path: &str,
     recursive: bool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let user = if target.username.trim().is_empty() {
         "root"
     } else {
@@ -478,7 +490,8 @@ fn scp_target(
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("上传失败: {}", stderr.trim()));
     }
-    Ok(())
+    // scp 成功时 stderr 通常是空的；有内容（如警告）时交给调用方展示。
+    Ok(String::from_utf8_lossy(&output.stderr).trim().to_string())
 }
 
 fn string_field(value: &Value, key: &str) -> String {
@@ -865,6 +878,18 @@ mod tests {
             command.get_current_dir().and_then(|path| path.to_str()),
             Some("D:/demo/project")
         );
+    }
+
+    #[test]
+    fn directory_upload_source_appends_trailing_dot() {
+        // scp 需要 `<源>/.` 才会把内容展开到已存在的目标目录，否则会生成
+        // `dest/<源目录名>` 子目录（线上 boyu 的 boyu/boyu）。
+        let source = Path::new("repo").join("app");
+        let text = directory_upload_source(&source)
+            .to_string_lossy()
+            .to_string();
+        let separator = std::path::MAIN_SEPARATOR;
+        assert_eq!(text, format!("repo{separator}app{separator}."));
     }
 
     #[test]

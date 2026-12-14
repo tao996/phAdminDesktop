@@ -9,7 +9,11 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "tauri": "tauri",
-    "release": "tauri build --bundles nsis"
+    "release": "tauri build --bundles nsis",
+    "build:cli": "cargo build --manifest-path src-tauri/Cargo.toml --bin phadmin-cli",
+    "build:cli:release": "cargo build --manifest-path src-tauri/Cargo.toml --bin phadmin-cli --release",
+    "build:sidecar": "node scripts/build-cli-sidecar.mjs",
+    "build:sidecar:debug": "node scripts/build-cli-sidecar.mjs --debug"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

@@ -93,6 +93,42 @@ fn copy_tree(source: &Path, destination: &Path, excludes: &[String]) -> Result<u
     Ok(copied)
 }
 
+/// 统计源目录里的文件数与字节数，用于同步结果提示。
+fn tree_stats(path: &Path) -> Result<(usize, u64), String> {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for entry in fs::read_dir(path).map_err(|error| format!("读取源目录失败: {error}"))? {
+        let entry = entry.map_err(|error| format!("读取源目录项失败: {error}"))?;
+        let entry_path = entry.path();
+        let metadata =
+            fs::symlink_metadata(&entry_path).map_err(|error| format!("读取文件失败: {error}"))?;
+        if metadata.is_dir() {
+            let (nested_files, nested_bytes) = tree_stats(&entry_path)?;
+            files += nested_files;
+            bytes += nested_bytes;
+        } else if metadata.is_file() {
+            files += 1;
+            bytes += metadata.len();
+        }
+    }
+    Ok((files, bytes))
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
 fn run_git(dir: Option<&Path>, args: &[String]) -> Result<String, String> {
     let mut command = Command::new("git");
     command.args(args);
@@ -558,7 +594,9 @@ fn sync_ftp_item(
         runner::load_target(&connection, deployment_id)?
     };
 
-    let result = (|| -> Result<String, String> {
+    // 失败时也保留 transcript：终端能看到真正执行的命令和 scp 输出。
+    let mut transcript = String::new();
+    let result: Result<(), String> = (|| {
         if local_path.trim().is_empty() {
             return Err("未配置本地仓库路径：请在设置中填写「本地仓库」".to_string());
         }
@@ -570,7 +608,6 @@ fn sync_ftp_item(
         if !source.is_dir() {
             return Err(format!("本地源目录不存在: {}", source.display()));
         }
-        let mut transcript = String::new();
 
         if target.kind == "filesystem" {
             let dest = if item.path.trim().is_empty() {
@@ -584,32 +621,52 @@ fn sync_ftp_item(
                 dest.display()
             ));
             let copied = copy_tree(&source, &dest, &item.excludes)?;
-            transcript.push_str(&format!("copied {copied} files\n"));
-        } else {
-            let dest = if item.path.trim().is_empty() {
-                target.remote_path.trim_end_matches('/').to_string()
-            } else {
-                format!(
-                    "{}/{}",
-                    target.remote_path.trim_end_matches('/'),
-                    item.path.trim().trim_start_matches('/')
-                )
-            };
-            let parent = Path::new(&dest)
-                .parent()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_else(|| "/tmp".to_string());
-            runner::ensure_target_dir(&target, &parent)?;
-            runner::upload_dir_to_target(&target, &source, &dest)?;
-            transcript.push_str(&format!("$ scp -r {} -> {}\n", source.display(), dest));
+            transcript.push_str(&format!("同步完成：{copied} 个文件\n"));
+            return Ok(());
         }
 
-        Ok(transcript)
+        let dest = if item.path.trim().is_empty() {
+            target.remote_path.trim_end_matches('/').to_string()
+        } else {
+            format!(
+                "{}/{}",
+                target.remote_path.trim_end_matches('/'),
+                item.path.trim().trim_start_matches('/')
+            )
+        };
+        let parent = Path::new(&dest)
+            .parent()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| "/tmp".to_string());
+        runner::ensure_target_dir(&target, &parent)?;
+
+        // scp 的目标目录已存在时会把源目录整个放进去，必须用 `<源>/.` 复制内容。
+        let (files, bytes) = tree_stats(&source)?;
+        transcript.push_str(&format!(
+            "$ scp -r {} -> {}\n",
+            runner::directory_upload_source(&source).display(),
+            dest
+        ));
+        let warnings = runner::upload_dir_to_target(&target, &source, &dest)?;
+        if !warnings.is_empty() {
+            transcript.push_str(&warnings);
+            transcript.push('\n');
+        }
+        if !item.excludes.is_empty() {
+            transcript.push_str("注意：SSH 目标不支持 excludes，已上传源目录的全部内容\n");
+        }
+        transcript.push_str(&format!(
+            "同步完成：{files} 个文件（{}）已上传\n",
+            human_bytes(bytes)
+        ));
+        Ok(())
     })();
 
-    let (status, output, error) = match result {
-        Ok(output) => ("succeeded", output, None),
-        Err(error) => ("failed", String::new(), Some(error)),
+    let error = result.err();
+    let status = if error.is_some() {
+        "failed"
+    } else {
+        "succeeded"
     };
     let run_id = next_run_id("ftp");
     record_run(
@@ -620,12 +677,12 @@ fn sync_ftp_item(
         "ftp sync",
         &serde_json::json!(["ftp", item.id]),
         status,
-        &output,
+        &transcript,
         error.as_deref(),
     );
     match error {
-        Some(error) => Err(format!("{error}\n{output}")),
-        None => Ok(output),
+        Some(error) => Err(format!("{error}\n{transcript}")),
+        None => Ok(transcript),
     }
 }
 
@@ -781,5 +838,32 @@ mod tests {
         assert!(args.iter().any(|arg| arg.starts_with("--git-dir=")));
 
         fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn human_bytes_formats_units() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(1024), "1.0 KB");
+        assert_eq!(human_bytes(1536), "1.5 KB");
+        assert_eq!(human_bytes(1024 * 1024), "1.0 MB");
+    }
+
+    #[test]
+    fn tree_stats_counts_nested_files_and_bytes() {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("phadmin-tree-stats-{millis}"));
+        fs::create_dir_all(root.join("views/open")).expect("create dirs");
+        fs::write(root.join("index.php"), b"12345").expect("write file");
+        fs::write(root.join("views/open/terms.phtml"), b"123").expect("write nested file");
+
+        let (files, bytes) = tree_stats(&root).expect("stats");
+        assert_eq!(files, 2);
+        assert_eq!(bytes, 8);
+
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 }

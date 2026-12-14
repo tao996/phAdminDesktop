@@ -846,3 +846,13 @@ cargo fmt --check
 - 设置弹窗里的「命令行诊断」与「MCP 接入」均已移除（入口统一到顶栏）；
 - 修复：CLI 路径优先使用随应用构建的同级文件，避免已安装副本过期导致 `未知命令: mcp`；安装 CLI 现在会覆盖旧副本；
 - 验证：`cargo test` 147 passed（7 ignored）、clippy / fmt / typecheck / build 通过。
+
+## 修复：ftp 同步写入嵌套目录（2026-12-14）
+
+- 现象：线上 boyu「部署与升级 → ftp sync-1」返回成功，但服务器上的代码仍是旧文件，终端只有 `$ scp -r <本地目录> -> <目标目录>` 一行、没有结果提示；
+- 根因：`scp -r <源目录> user@host:<目标目录>` 在目标目录已存在时会把源目录整体放进目标目录，实际写到 `/data/phalcon-admin/src/App/Projects/boyu/boyu/...`；scp 退出码为 0，所以 runs 记为 succeeded；
+- 修复：`runner::upload_dir_to_target` 统一用 `<源>/.` 作为 scp 的源（`directory_upload_source`），把目录内容展开到目标目录本身；目标不存在时行为不变；
+- 结果提示：ftp 同步输出 `同步完成：N 个文件（体积）已上传`，scp 的 stderr 一并写入 transcript；失败时保留已执行的命令与输出，便于定位；
+- SSH 目标不支持 excludes 时明确提示“已上传源目录的全部内容”（本地 filesystem 目标仍按 excludes 复制）；
+- 已验证：临时数据库副本 + `plan create boyu sync` / `apply` 指向 `/tmp/phadmin-e2e`，8 个文件落到 `boyu/` 直属目录（无 `boyu/boyu`），`privacy.phtml` 为最新的 14283 字节；临时目录与测试库已清理；
+- 验证：`cargo test` 150 passed（7 ignored）、clippy / fmt / typecheck 通过。
